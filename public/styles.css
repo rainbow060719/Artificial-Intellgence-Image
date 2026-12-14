@@ -308,6 +308,8 @@ ul, ol { padding: 0; list-style: none; }
   text-underline-offset: 8px;
 }
 
+.hero h1 .no-break { white-space: nowrap; }
+
 .hero-lede {
   max-width: 590px;
   color: var(--ink-soft);
