@@ -2,112 +2,347 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>FaceFit · 脸型分析与发型推荐</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#F3EEE6" />
+  <meta name="description" content="FaceFit 面部裁缝铺：从一张正面照片读出脸型比例，量出适合你的发型，再试穿一次。" />
+  <title>FaceFit · 面部裁缝铺</title>
   <link rel="stylesheet" href="/styles.css" />
   <script async src="https://cdn.jsdelivr.net/npm/@tencent-ai/workbuddy-analytics@latest/lib/analytics.global.js"></script>
 </head>
 <body>
-  <header class="topbar">
-    <div class="brand">
-      <span class="logo">FaceFit</span>
-      <span class="tagline">脸型分析 · 发型推荐 · 效果图生成</span>
+  <a class="skip-link" href="#uploadSection">跳到上传照片</a>
+
+  <header class="masthead">
+    <div class="masthead-inner">
+      <a class="wordmark" href="/" aria-label="FaceFit 首页">
+        <span class="wordmark-main">FaceFit</span>
+        <span class="wordmark-sub">面部裁缝铺</span>
+      </a>
+
+      <div class="masthead-meta">
+        <span class="masthead-note">Face · Hair · Cut</span>
+        <span class="model-pill" id="modelPill" data-state="loading">
+          <span class="status-dot" aria-hidden="true"></span>
+          <span id="modelStatusText">模型加载中</span>
+        </span>
+        <button class="link-btn hidden" id="modelRetryBtn" type="button">重试</button>
+      </div>
     </div>
-    <div id="modelStatus" class="model-status">正在加载人脸关键点模型…</div>
   </header>
 
-  <main class="container">
-    <!-- 步骤条 -->
-    <ol class="steps">
-      <li class="step active" data-step="1"><span>1</span>上传照片</li>
-      <li class="step" data-step="2"><span>2</span>脸型评分</li>
-      <li class="step" data-step="3"><span>3</span>发型推荐</li>
-      <li class="step" data-step="4"><span>4</span>效果图</li>
-    </ol>
+  <main class="page">
+    <nav class="flow" aria-label="分析进度">
+      <div class="flow-track" aria-hidden="true"><span id="flowFill"></span></div>
+      <ol class="flow-list">
+        <li class="flow-step is-active" data-step="1"><span class="flow-num">01</span><span class="flow-label">上传</span></li>
+        <li class="flow-step" data-step="2"><span class="flow-num">02</span><span class="flow-label">读脸</span></li>
+        <li class="flow-step" data-step="3"><span class="flow-num">03</span><span class="flow-label">选型</span></li>
+        <li class="flow-step" data-step="4"><span class="flow-num">04</span><span class="flow-label">试穿</span></li>
+      </ol>
+    </nav>
 
-    <!-- 步骤 1：上传 -->
-    <section class="card" id="uploadSection">
-      <h2>上传一张正面照片</h2>
-      <p class="hint">建议：正脸、光线均匀、不戴帽子、头发不要遮挡额头与下颌轮廓。照片只在浏览器与本服务内处理。</p>
-      <label class="dropzone" id="dropzone">
-        <input type="file" id="fileInput" accept="image/*" hidden />
-        <div class="dropzone-inner">
-          <div class="drop-icon">＋</div>
-          <div>点击选择照片，或把照片拖到这里</div>
-          <div class="drop-sub">支持 JPG / PNG，建议小于 10MB</div>
+    <section class="hero" id="uploadSection" aria-labelledby="heroTitle">
+      <div class="hero-copy">
+        <p class="eyebrow"><span>01</span> 一张正面照，先量脸，再谈发型。</p>
+        <h1 id="heroTitle">不是换一张脸，<br />是找到<em>更适合你的那一款</em>。</h1>
+        <p class="hero-lede">
+          我们先读你的面部比例——额宽、颧宽、下颌与下庭的长度，再把这些数字翻译成发型语言。
+          整个过程在浏览器里完成，照片只在你和这台服务之间流转。
+        </p>
+
+        <div class="hero-actions">
+          <button class="btn btn-primary" id="pickPhotoBtn" type="button">
+            <span>选择照片</span>
+            <span class="btn-arrow" aria-hidden="true">↗</span>
+          </button>
+          <button class="btn btn-ghost" id="cameraOpenBtn" type="button">用摄像头拍</button>
+          <input type="file" id="fileInput" accept="image/jpeg,image/png,image/webp" hidden />
         </div>
-      </label>
-      <div class="preview-wrap hidden" id="previewWrap">
-        <canvas id="previewCanvas"></canvas>
-        <div class="preview-bar">
-          <span id="detectInfo" class="muted"></span>
-          <button class="btn ghost" id="resetBtn">换一张</button>
+
+        <p class="microcopy">JPG / PNG / WebP · 不超过 10MB · 建议正脸、光线均匀</p>
+
+        <div class="alert hidden" id="uploadAlert" role="alert"></div>
+
+        <ol class="hero-notes">
+          <li><span>甲</span>本地关键点检测，照片不先上传</li>
+          <li><span>乙</span>先出可解释的比例报告，再给推荐</li>
+          <li><span>丙</span>效果图失败可重试，原图始终保留</li>
+        </ol>
+      </div>
+
+      <div class="hero-stage" id="stageShell">
+        <div class="stage-empty" id="dropzone" role="button" tabindex="0" aria-label="选择或拖入一张正面照片">
+          <div class="stage-corner stage-corner-tl" aria-hidden="true"></div>
+          <div class="stage-corner stage-corner-tr" aria-hidden="true"></div>
+          <div class="stage-corner stage-corner-bl" aria-hidden="true"></div>
+          <div class="stage-corner stage-corner-br" aria-hidden="true"></div>
+
+          <svg class="empty-figure" viewBox="0 0 320 340" fill="none" aria-hidden="true">
+            <path d="M160 44c-55 0-92 42-92 102 0 70 38 132 92 132s92-62 92-132c0-60-37-102-92-102Z" stroke="currentColor" stroke-width="1.3"/>
+            <path d="M160 44v264M68 146h184M84 92h152M84 230h152" stroke="currentColor" stroke-width="1" opacity=".28"/>
+            <path d="M96 120c14-10 30-15 48-16M224 120c-14-10-30-15-48-16M116 206c13 9 28 14 44 14s31-5 44-14" stroke="currentColor" stroke-width="1.2" opacity=".65"/>
+            <path d="M68 80v-12h12M252 80v-12h-12M68 260v12h12M252 260v12h-12" stroke="currentColor" stroke-width="1.2"/>
+            <circle cx="160" cy="44" r="3" fill="#B8452F"/>
+            <circle cx="68" cy="146" r="3" fill="#B8452F"/>
+            <circle cx="252" cy="146" r="3" fill="#B8452F"/>
+            <circle cx="160" cy="278" r="3" fill="#B8452F"/>
+            <path d="M286 92v108" stroke="currentColor" stroke-width="1" opacity=".38"/>
+            <path d="M282 92h8M282 146h8M282 200h8" stroke="currentColor" stroke-width="1" opacity=".38"/>
+          </svg>
+
+          <div class="empty-copy">
+            <p class="empty-kicker">DROP A PORTRAIT</p>
+            <p class="empty-title">把照片放进来</p>
+            <p class="empty-hint">点击选择，或直接拖到这里</p>
+          </div>
+          <span class="measure-label measure-a">颧宽</span>
+          <span class="measure-label measure-b">下颌</span>
+          <span class="measure-label measure-c">中庭</span>
+        </div>
+
+        <div class="stage-live hidden" id="previewWrap">
+          <div class="stage-top">
+            <div class="view-tabs" role="tablist" aria-label="照片查看方式">
+              <button class="view-tab is-active" type="button" data-view="original" role="tab" aria-selected="true">原图</button>
+              <button class="view-tab" type="button" data-view="compare" role="tab" aria-selected="false" disabled>增强对比</button>
+              <button class="view-tab" type="button" data-view="landmarks" role="tab" aria-selected="false">关键点</button>
+              <button class="view-tab" type="button" data-view="mask" role="tab" aria-selected="false" disabled>分割掩膜</button>
+            </div>
+            <span class="stage-index">PLATE 01</span>
+          </div>
+
+          <div class="stage-canvas" id="stageCanvas">
+            <div class="canvas-frame" id="canvasFrame">
+              <canvas id="previewCanvas" aria-label="原始照片"></canvas>
+              <canvas id="enhancedCanvas" class="stage-layer layer-enhanced hidden" aria-label="增强后的照片"></canvas>
+              <canvas id="overlayCanvas" class="stage-layer hidden" aria-label="人脸关键点"></canvas>
+              <canvas id="maskCanvas" class="stage-layer hidden" aria-label="头发与面部区域分割掩膜"></canvas>
+
+              <span class="compare-tag compare-before hidden" id="compareBefore">原图</span>
+              <span class="compare-tag compare-after hidden" id="compareAfter">增强后</span>
+              <div class="compare-handle hidden" id="compareHandle" aria-hidden="true">
+                <span>‹</span><span>›</span>
+              </div>
+              <input class="compare-range hidden" id="compareRange" type="range" min="0" max="100" value="50" aria-label="增强前后对比分割线" />
+            </div>
+          </div>
+
+          <div class="stage-foot">
+            <div class="stage-meta">
+              <span class="meta-dot" aria-hidden="true"></span>
+              <span id="detectInfo">等待照片</span>
+            </div>
+            <button class="link-btn" id="resetBtn" type="button">重新选一张</button>
+          </div>
+
+          <div class="enhance-meta hidden" id="enhanceMeta" aria-live="polite">
+            <div class="enhance-head">
+              <span id="enhanceState">增强链路</span>
+              <span class="enhance-source" id="enhanceSource"></span>
+            </div>
+            <ul class="enhance-steps" id="enhanceSteps"></ul>
+          </div>
+
+          <div class="mask-controls hidden" id="maskControls">
+            <div class="mask-legend" id="maskLegend">
+              <span><i class="swatch swatch-hair"></i>头发</span>
+              <span><i class="swatch swatch-face"></i>面部</span>
+              <span class="mask-source" id="maskSource"></span>
+            </div>
+            <label class="range-label" for="maskOpacity">
+              <span>透明度</span>
+              <input type="range" id="maskOpacity" min="20" max="90" value="55" />
+            </label>
+          </div>
         </div>
       </div>
-      <div class="alert hidden" id="uploadAlert"></div>
     </section>
 
-    <!-- 步骤 2：评分 -->
-    <section class="card hidden" id="scoreSection">
-      <h2>脸型评分</h2>
-      <div class="score-grid">
-        <div class="score-main">
-          <div class="score-ring">
-            <svg viewBox="0 0 120 120">
-              <circle class="ring-bg" cx="60" cy="60" r="52" />
-              <circle class="ring-fg" id="ringFg" cx="60" cy="60" r="52" />
+    <section class="section report hidden" id="scoreSection" aria-labelledby="scoreHeadline">
+      <header class="section-head">
+        <div>
+          <p class="eyebrow"><span>02</span> 面部比例报告</p>
+          <h2 id="scoreHeadline">读脸</h2>
+        </div>
+        <p class="section-note">测量点来自 478 个面部关键点。<br />分数描述比例协调度，不评价长相。</p>
+      </header>
+
+      <div class="report-layout">
+        <div class="score-panel">
+          <div class="score-ring" id="scoreRing">
+            <svg viewBox="0 0 140 140" aria-hidden="true">
+              <circle class="ring-track" cx="70" cy="70" r="54"></circle>
+              <circle class="ring-fg" id="ringFg" cx="70" cy="70" r="54"></circle>
             </svg>
-            <div class="score-number"><span id="scoreValue">--</span><small>/100</small></div>
+            <div class="score-ring-copy">
+              <span class="score-number" id="scoreValue">—</span>
+              <span class="score-unit">/ 100</span>
+            </div>
           </div>
-          <div class="score-level" id="scoreLevel"></div>
+          <div class="score-level" id="scoreLevel">等待测量</div>
+          <p class="shape-name" id="shapeName">未检测</p>
+          <p class="shape-confidence" id="shapeConfidence"></p>
+          <p class="shape-desc" id="shapeDesc"></p>
+          <div class="alt-shapes" id="altShapes" aria-label="相近脸型"></div>
         </div>
-        <div class="shape-info">
-          <div class="shape-type">
-            <span class="label">判定脸型</span>
-            <strong id="shapeName">--</strong>
-            <span class="badge" id="shapeConfidence"></span>
-          </div>
-          <p id="shapeDesc" class="muted"></p>
-          <div class="alt-shapes" id="altShapes"></div>
+
+        <div class="metrics-panel">
+          <h3 class="panel-title">关键比例 <span>MEASUREMENTS</span></h3>
+          <div class="metrics-grid" id="metricsGrid"></div>
+          <div class="breakdown" id="breakdown" aria-label="评分构成"></div>
         </div>
       </div>
-
-      <h3>评分明细（可解释）</h3>
-      <div class="breakdown" id="breakdown"></div>
-      <details class="raw-metrics">
-        <summary>查看原始几何指标</summary>
-        <div class="metrics-grid" id="metricsGrid"></div>
-      </details>
     </section>
 
-    <!-- 步骤 3：推荐 -->
-    <section class="card hidden" id="recommendSection">
-      <h2>发型推荐</h2>
+    <section class="section recommend hidden" id="recommendSection" aria-labelledby="recommendTitle">
+      <header class="section-head">
+        <div>
+          <p class="eyebrow"><span>03</span> 发型选型单</p>
+          <h2 id="recommendTitle">试衣间</h2>
+        </div>
+        <p class="section-note">按脸型比例筛选，再由大模型补充理由。<br />点一款，进入渲染。</p>
+      </header>
+
       <div class="rec-meta" id="recMeta"></div>
-      <p id="recDescription" class="rec-desc"></p>
-      <div class="rec-list" id="recList"></div>
-      <h3 class="avoid-title">建议避开的发型</h3>
-      <div class="avoid-list" id="avoidList"></div>
-    </section>
+      <p class="rec-description" id="recDescription"></p>
 
-    <!-- 步骤 4：效果图 -->
-    <section class="card hidden" id="generateSection">
-      <h2>换发型效果图</h2>
-      <div class="gen-status" id="genStatus"></div>
-      <div class="gen-result hidden" id="genResult">
-        <img id="genImage" alt="换发型效果图" />
-        <div class="gen-actions">
-          <a id="downloadLink" class="btn primary" download>下载图片</a>
-          <button class="btn ghost" id="regenBtn">重新生成</button>
-        </div>
-        <p class="muted small" id="genNote"></p>
+      <div class="rec-loading hidden" id="recLoading" aria-live="polite">
+        <span class="loading-line"></span>
+        <span class="loading-line short"></span>
+        <span class="loading-line"></span>
+      </div>
+
+      <div class="rec-list" id="recList"></div>
+
+      <div class="avoid-block" id="avoidBlock" hidden>
+        <span class="avoid-label">先避开</span>
+        <ul id="avoidList"></ul>
+      </div>
+
+      <div class="alert hidden" id="recommendError" role="alert">
+        <span id="recommendErrorText"></span>
+        <button class="link-btn" id="recommendRetryBtn" type="button">重新获取推荐</button>
       </div>
     </section>
+
+    <section class="section generate hidden" id="generateSection" aria-labelledby="generateTitle">
+      <header class="section-head">
+        <div>
+          <p class="eyebrow"><span>04</span> 渲染工位</p>
+          <h2 id="generateTitle">试穿</h2>
+        </div>
+        <p class="section-note">图像模型只改头发，不改脸。<br />排队时间取决于服务商，请留在这里。</p>
+      </header>
+
+      <div class="gen-stage" id="genStage" data-phase="idle">
+        <img class="gen-backdrop" id="genBackdrop" alt="" aria-hidden="true" />
+        <div class="gen-noise" aria-hidden="true"></div>
+
+        <div class="gen-placeholder" id="genPlaceholder">
+          <span class="gen-cross gen-cross-a" aria-hidden="true"></span>
+          <span class="gen-cross gen-cross-b" aria-hidden="true"></span>
+          <p class="gen-placeholder-kicker">RENDER BAY</p>
+          <p class="gen-placeholder-title">等一张选型单</p>
+          <p class="gen-placeholder-hint">从上方挑一款发型，效果图会出现在这里。</p>
+        </div>
+
+        <div class="gen-processing hidden" id="genProcessing" aria-live="polite">
+          <div class="gen-processing-head">
+            <span class="gen-chip" id="genStatus">准备中</span>
+            <span class="gen-estimate" id="genEstimate">预计 40–120 秒</span>
+          </div>
+          <div class="gen-progress-row">
+            <span class="gen-percent" id="genPercent"><span class="gen-num" id="genPercentNum">0</span><span>%</span></span>
+            <span class="gen-elapsed" id="genElapsed">00:00</span>
+          </div>
+          <div class="gen-bar" id="genBar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+            <span id="genBarFill"></span>
+          </div>
+          <ol class="gen-phases" id="genPhaseList">
+            <li data-phase="submit"><span>01</span>提交任务</li>
+            <li data-phase="queue"><span>02</span>排队</li>
+            <li data-phase="render"><span>03</span>绘制发型</li>
+            <li data-phase="save"><span>04</span>保存结果</li>
+          </ol>
+          <p class="gen-hint">进度按阶段与等待时间估算，后端返回真实进度后会自动校准。</p>
+        </div>
+
+        <div class="gen-result hidden" id="resultCompare">
+          <div class="result-frame" id="resultFrame">
+            <img class="result-layer" id="genOriginalImage" alt="原始照片" />
+            <img class="result-layer result-after" id="genImage" alt="生成后的效果图" />
+            <span class="compare-tag compare-before">原图</span>
+            <span class="compare-tag compare-after">效果图</span>
+            <div class="compare-handle" id="resultHandle" aria-hidden="true"><span>‹</span><span>›</span></div>
+            <input class="compare-range" id="resultRange" type="range" min="0" max="100" value="50" aria-label="原图与效果图对比分割线" />
+          </div>
+        </div>
+
+        <div class="gen-error hidden" id="genError" role="alert">
+          <p class="gen-error-kicker">渲染中断</p>
+          <p class="gen-error-text" id="genErrorText"></p>
+          <button class="btn btn-primary" id="retryBtn" type="button">原样重试</button>
+        </div>
+
+        <div class="gen-result-actions hidden" id="genResultActions">
+          <a class="btn btn-primary" id="downloadLink" href="#" download="facefit-look.jpg">下载效果图 <span class="btn-arrow">↗</span></a>
+          <button class="btn btn-ghost" id="regenBtn" type="button">再换一款</button>
+          <button class="link-btn" id="genBackBtn" type="button">回到选型单</button>
+        </div>
+
+        <p class="gen-note" id="genNote"></p>
+      </div>
+    </section>
+
+    <footer class="footer">
+      <div>
+        <p class="footer-brand">FaceFit <span>/</span> 面部裁缝铺</p>
+        <p>照片只用于本次分析与生成，不会公开展示。历史记录保存在本服务。</p>
+      </div>
+      <p class="footer-meta">课程设计 · 多模态脸型分析与发型推荐</p>
+    </footer>
   </main>
 
-  <footer class="footer">
-    <span>课程设计 MVP · 脸型几何特征由浏览器本地计算，照片不上传第三方</span>
-  </footer>
+  <dialog class="dialog camera-dialog" id="cameraDialog" aria-labelledby="cameraTitle">
+    <div class="dialog-head">
+      <div>
+        <p class="eyebrow"><span>CAM</span> 现场采集</p>
+        <h2 id="cameraTitle">拍一张正面照</h2>
+      </div>
+      <button class="icon-btn" id="cameraCloseBtn" type="button" aria-label="关闭摄像头">×</button>
+    </div>
+    <div class="camera-body">
+      <div class="camera-stage">
+        <video id="cameraVideo" autoplay playsinline muted></video>
+        <canvas id="cameraCanvas" class="hidden" aria-label="拍摄预览"></canvas>
+        <div class="camera-grid" aria-hidden="true"></div>
+        <span class="camera-countdown hidden" id="cameraCountdown">3</span>
+        <p class="camera-message hidden" id="cameraMessage"></p>
+      </div>
+      <p class="camera-hint">把脸放在取景框中间，光线从正面来。拍完可以先看，再决定用不用。</p>
+      <div class="camera-controls">
+        <button class="btn btn-ghost" id="cameraSwitchBtn" type="button">切换镜头</button>
+        <button class="shutter" id="cameraShootBtn" type="button" aria-label="拍摄照片"><span></span></button>
+        <button class="btn btn-primary hidden" id="cameraUseBtn" type="button">使用这张</button>
+        <button class="btn btn-ghost hidden" id="cameraRetakeBtn" type="button">重拍</button>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog class="dialog access-dialog" id="accessDialog" aria-labelledby="accessTitle">
+    <form id="accessForm" class="dialog-body">
+      <p class="eyebrow"><span>KEY</span> 访问口令</p>
+      <h2 id="accessTitle">这扇门需要一把钥匙</h2>
+      <p class="dialog-copy">服务器开启了访问口令。输入后只会保存在当前浏览器标签页。</p>
+      <label class="field-label" for="accessInput">口令</label>
+      <input class="text-field" id="accessInput" type="password" autocomplete="current-password" placeholder="输入访问口令" />
+      <p class="field-error hidden" id="accessError" role="alert"></p>
+      <div class="dialog-actions">
+        <button class="btn btn-ghost" id="accessCancel" type="button">取消</button>
+        <button class="btn btn-primary" id="accessSubmit" type="submit">继续</button>
+      </div>
+    </form>
+  </dialog>
 
   <script type="module" src="/app.js"></script>
 </body>
