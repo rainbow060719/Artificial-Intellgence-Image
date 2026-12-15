@@ -3,24 +3,26 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="theme-color" content="#F3EEE6" />
-  <meta name="description" content="FaceFit 面部裁缝铺：从一张正面照片读出脸型比例，量出适合你的发型，再试穿一次。" />
-  <title>FaceFit · 面部裁缝铺</title>
+  <meta name="theme-color" content="#FFFEF2" />
+  <meta name="description" content="FaceFit 面部肖像室：从一张正面照片读出脸型比例，量出适合你的发型，再试穿一次。" />
+  <title>FaceFit · 面部肖像室</title>
+  <script>document.documentElement.classList.add('js');</script>
   <link rel="stylesheet" href="/styles.css" />
   <script async src="https://cdn.jsdelivr.net/npm/@tencent-ai/workbuddy-analytics@latest/lib/analytics.global.js"></script>
 </head>
 <body>
   <a class="skip-link" href="#uploadSection">跳到上传照片</a>
+  <div class="page-guides" aria-hidden="true"></div>
 
   <header class="masthead">
     <div class="masthead-inner">
       <a class="wordmark" href="/" aria-label="FaceFit 首页">
         <span class="wordmark-main">FaceFit</span>
-        <span class="wordmark-sub">面部裁缝铺</span>
+        <span class="wordmark-sub">FACE STUDY / 001</span>
       </a>
 
       <div class="masthead-meta">
-        <span class="masthead-note">Face · Hair · Cut</span>
+        <span class="masthead-note">FACE · HAIR · CUT</span>
         <span class="model-pill" id="modelPill" data-state="loading">
           <span class="status-dot" aria-hidden="true"></span>
           <span id="modelStatusText">模型加载中</span>
@@ -43,8 +45,8 @@
 
     <section class="hero" id="uploadSection" aria-labelledby="heroTitle">
       <div class="hero-copy">
-        <p class="eyebrow"><span>01</span> 一张正面照，先量脸，再谈发型。</p>
-        <h1 id="heroTitle">不是换一张脸，<br />是找到<em>更适合你的<span class="no-break">那一款</span></em>。</h1>
+        <p class="eyebrow"><span>01</span> A PRIVATE FACE STUDY</p>
+        <h1 id="heroTitle">不是换一张脸，<br /><em>是找到</em>更适合你的<br /><span class="hero-accent">那一款</span>。</h1>
         <p class="hero-lede">
           我们先读你的面部比例——额宽、颧宽、下颌与下庭的长度，再把这些数字翻译成发型语言。
           整个过程在浏览器里完成，照片只在你和这台服务之间流转。
@@ -55,7 +57,7 @@
             <span>选择照片</span>
             <span class="btn-arrow" aria-hidden="true">↗</span>
           </button>
-          <button class="btn btn-ghost" id="cameraOpenBtn" type="button">用摄像头拍</button>
+          <button class="btn btn-line" id="cameraOpenBtn" type="button">用摄像头拍</button>
           <input type="file" id="fileInput" accept="image/jpeg,image/png,image/webp" hidden />
         </div>
 
@@ -64,9 +66,9 @@
         <div class="alert hidden" id="uploadAlert" role="alert"></div>
 
         <ol class="hero-notes">
-          <li><span>甲</span>本地关键点检测，照片不先上传</li>
-          <li><span>乙</span>先出可解释的比例报告，再给推荐</li>
-          <li><span>丙</span>效果图失败可重试，原图始终保留</li>
+          <li><span>01</span><strong>本地关键点检测</strong><small>照片不先上传</small></li>
+          <li><span>02</span><strong>可解释的比例报告</strong><small>先量脸，再推荐</small></li>
+          <li><span>03</span><strong>失败可重试</strong><small>原图始终保留</small></li>
         </ol>
       </div>
 
@@ -77,17 +79,20 @@
           <div class="stage-corner stage-corner-bl" aria-hidden="true"></div>
           <div class="stage-corner stage-corner-br" aria-hidden="true"></div>
 
+          <div class="stage-label stage-label-top">PLATE 001</div>
+          <div class="stage-label stage-label-side">SCAN / 01</div>
+
           <svg class="empty-figure" viewBox="0 0 320 340" fill="none" aria-hidden="true">
-            <path d="M160 44c-55 0-92 42-92 102 0 70 38 132 92 132s92-62 92-132c0-60-37-102-92-102Z" stroke="currentColor" stroke-width="1.3"/>
-            <path d="M160 44v264M68 146h184M84 92h152M84 230h152" stroke="currentColor" stroke-width="1" opacity=".28"/>
-            <path d="M96 120c14-10 30-15 48-16M224 120c-14-10-30-15-48-16M116 206c13 9 28 14 44 14s31-5 44-14" stroke="currentColor" stroke-width="1.2" opacity=".65"/>
-            <path d="M68 80v-12h12M252 80v-12h-12M68 260v12h12M252 260v12h-12" stroke="currentColor" stroke-width="1.2"/>
-            <circle cx="160" cy="44" r="3" fill="#B8452F"/>
-            <circle cx="68" cy="146" r="3" fill="#B8452F"/>
-            <circle cx="252" cy="146" r="3" fill="#B8452F"/>
-            <circle cx="160" cy="278" r="3" fill="#B8452F"/>
-            <path d="M286 92v108" stroke="currentColor" stroke-width="1" opacity=".38"/>
-            <path d="M282 92h8M282 146h8M282 200h8" stroke="currentColor" stroke-width="1" opacity=".38"/>
+            <path d="M160 44c-55 0-92 42-92 102 0 70 38 132 92 132s92-62 92-132c0-60-37-102-92-102Z" stroke="currentColor" stroke-width="1.1"/>
+            <path d="M160 44v264M68 146h184M84 92h152M84 230h152" stroke="currentColor" stroke-width="0.8" opacity=".34"/>
+            <path d="M96 120c14-10 30-15 48-16M224 120c-14-10-30-15-48-16M116 206c13 9 28 14 44 14s31-5 44-14" stroke="currentColor" stroke-width="1" opacity=".64"/>
+            <path d="M68 80v-12h12M252 80v-12h-12M68 260v12h12M252 260v12h-12" stroke="currentColor" stroke-width="1"/>
+            <circle class="accent-dot" cx="160" cy="44" r="2.6" fill="currentColor"/>
+            <circle class="accent-dot" cx="68" cy="146" r="2.6" fill="currentColor"/>
+            <circle class="accent-dot" cx="252" cy="146" r="2.6" fill="currentColor"/>
+            <circle class="accent-dot" cx="160" cy="278" r="2.6" fill="currentColor"/>
+            <path d="M286 92v108" stroke="currentColor" stroke-width="0.8" opacity=".38"/>
+            <path d="M282 92h8M282 146h8M282 200h8" stroke="currentColor" stroke-width="0.8" opacity=".38"/>
           </svg>
 
           <div class="empty-copy">
@@ -98,6 +103,7 @@
           <span class="measure-label measure-a">颧宽</span>
           <span class="measure-label measure-b">下颌</span>
           <span class="measure-label measure-c">中庭</span>
+          <span class="scan-line" aria-hidden="true"></span>
         </div>
 
         <div class="stage-live hidden" id="previewWrap">
@@ -159,15 +165,15 @@
     </section>
 
     <section class="section report hidden" id="scoreSection" aria-labelledby="scoreHeadline">
-      <header class="section-head">
-        <div>
-          <p class="eyebrow"><span>02</span> 面部比例报告</p>
+      <header class="section-head" data-reveal>
+        <div class="section-heading">
+          <span class="section-index">02</span>
           <h2 id="scoreHeadline">读脸</h2>
         </div>
         <p class="section-note">测量点来自 478 个面部关键点。<br />分数描述比例协调度，不评价长相。</p>
       </header>
 
-      <div class="report-layout">
+      <div class="report-layout" data-reveal>
         <div class="score-panel">
           <div class="score-ring" id="scoreRing">
             <svg viewBox="0 0 140 140" aria-hidden="true">
@@ -187,7 +193,10 @@
         </div>
 
         <div class="metrics-panel">
-          <h3 class="panel-title">关键比例 <span>MEASUREMENTS</span></h3>
+          <div class="panel-head">
+            <h3>关键比例</h3>
+            <span>MEASUREMENTS / 478 PTS</span>
+          </div>
           <div class="metrics-grid" id="metricsGrid"></div>
           <div class="breakdown" id="breakdown" aria-label="评分构成"></div>
         </div>
@@ -195,10 +204,10 @@
     </section>
 
     <section class="section recommend hidden" id="recommendSection" aria-labelledby="recommendTitle">
-      <header class="section-head">
-        <div>
-          <p class="eyebrow"><span>03</span> 发型选型单</p>
-          <h2 id="recommendTitle">试衣间</h2>
+      <header class="section-head" data-reveal>
+        <div class="section-heading">
+          <span class="section-index">03</span>
+          <h2 id="recommendTitle">选型单</h2>
         </div>
         <p class="section-note">按脸型比例筛选，再由大模型补充理由。<br />点一款，进入渲染。</p>
       </header>
@@ -229,9 +238,9 @@
     </section>
 
     <section class="section generate hidden" id="generateSection" aria-labelledby="generateTitle">
-      <header class="section-head">
-        <div>
-          <p class="eyebrow"><span>04</span> 渲染工位</p>
+      <header class="section-head" data-reveal>
+        <div class="section-heading">
+          <span class="section-index">04</span>
           <h2 id="generateTitle">试穿</h2>
         </div>
         <p class="section-note">图像模型只改头发，不改脸。<br />排队时间取决于服务商，请留在这里。</p>
@@ -244,7 +253,7 @@
         <div class="gen-placeholder" id="genPlaceholder">
           <span class="gen-cross gen-cross-a" aria-hidden="true"></span>
           <span class="gen-cross gen-cross-b" aria-hidden="true"></span>
-          <p class="gen-placeholder-kicker">RENDER BAY</p>
+          <p class="gen-placeholder-kicker">RENDER BAY / 04</p>
           <p class="gen-placeholder-title">等一张选型单</p>
           <p class="gen-placeholder-hint">从上方挑一款发型，效果图会出现在这里。</p>
         </div>
@@ -282,14 +291,15 @@
         </div>
 
         <div class="gen-error hidden" id="genError" role="alert">
-          <p class="gen-error-kicker">渲染中断</p>
+          <p class="gen-error-kicker">RENDER INTERRUPTED</p>
+          <p class="gen-error-title">渲染中断</p>
           <p class="gen-error-text" id="genErrorText"></p>
           <button class="btn btn-primary" id="retryBtn" type="button">原样重试</button>
         </div>
 
         <div class="gen-result-actions hidden" id="genResultActions">
           <a class="btn btn-primary" id="downloadLink" href="#" download="facefit-look.jpg">下载效果图 <span class="btn-arrow">↗</span></a>
-          <button class="btn btn-ghost" id="regenBtn" type="button">再换一款</button>
+          <button class="btn btn-line" id="regenBtn" type="button">再换一款</button>
           <button class="link-btn" id="genBackBtn" type="button">回到选型单</button>
         </div>
 
@@ -297,19 +307,19 @@
       </div>
     </section>
 
-    <footer class="footer">
-      <div>
-        <p class="footer-brand">FaceFit <span>/</span> 面部裁缝铺</p>
+    <footer class="footer" data-reveal>
+      <div class="footer-mark">FaceFit<span>.</span></div>
+      <div class="footer-grid">
         <p>照片只用于本次分析与生成，不会公开展示。历史记录保存在本服务。</p>
+        <p class="footer-meta">FACE STUDY / 001<br />课程设计 · 多模态脸型分析与发型推荐</p>
       </div>
-      <p class="footer-meta">课程设计 · 多模态脸型分析与发型推荐</p>
     </footer>
   </main>
 
   <dialog class="dialog camera-dialog" id="cameraDialog" aria-labelledby="cameraTitle">
     <div class="dialog-head">
       <div>
-        <p class="eyebrow"><span>CAM</span> 现场采集</p>
+        <p class="eyebrow"><span>CAM</span> PORTRAIT CAPTURE</p>
         <h2 id="cameraTitle">拍一张正面照</h2>
       </div>
       <button class="icon-btn" id="cameraCloseBtn" type="button" aria-label="关闭摄像头">×</button>
@@ -324,24 +334,24 @@
       </div>
       <p class="camera-hint">把脸放在取景框中间，光线从正面来。拍完可以先看，再决定用不用。</p>
       <div class="camera-controls">
-        <button class="btn btn-ghost" id="cameraSwitchBtn" type="button">切换镜头</button>
+        <button class="btn btn-line" id="cameraSwitchBtn" type="button">切换镜头</button>
         <button class="shutter" id="cameraShootBtn" type="button" aria-label="拍摄照片"><span></span></button>
         <button class="btn btn-primary hidden" id="cameraUseBtn" type="button">使用这张</button>
-        <button class="btn btn-ghost hidden" id="cameraRetakeBtn" type="button">重拍</button>
+        <button class="btn btn-line hidden" id="cameraRetakeBtn" type="button">重拍</button>
       </div>
     </div>
   </dialog>
 
   <dialog class="dialog access-dialog" id="accessDialog" aria-labelledby="accessTitle">
     <form id="accessForm" class="dialog-body">
-      <p class="eyebrow"><span>KEY</span> 访问口令</p>
+      <p class="eyebrow"><span>KEY</span> ACCESS</p>
       <h2 id="accessTitle">这扇门需要一把钥匙</h2>
       <p class="dialog-copy">服务器开启了访问口令。输入后只会保存在当前浏览器标签页。</p>
       <label class="field-label" for="accessInput">口令</label>
       <input class="text-field" id="accessInput" type="password" autocomplete="current-password" placeholder="输入访问口令" />
       <p class="field-error hidden" id="accessError" role="alert"></p>
       <div class="dialog-actions">
-        <button class="btn btn-ghost" id="accessCancel" type="button">取消</button>
+        <button class="btn btn-line" id="accessCancel" type="button">取消</button>
         <button class="btn btn-primary" id="accessSubmit" type="submit">继续</button>
       </div>
     </form>

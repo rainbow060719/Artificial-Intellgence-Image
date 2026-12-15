@@ -1,5 +1,5 @@
 /**
- * FaceFit · 面部裁缝铺
+ * FaceFit · 面部肖像室
  * 前端主程序：照片舞台 / 增强对比 / 分割掩膜 / 推荐 / 异步生成 / 摄像头。
  *
  * 设计约束：
@@ -76,6 +76,7 @@ const state = {
 boot();
 
 async function boot() {
+  initMotion();
   bindEvents();
   setStep(1);
   setView('original');
@@ -84,6 +85,51 @@ async function boot() {
   loadHairstyles();
   loadOptionalModules();
   await initLandmarker();
+}
+
+function initMotion() {
+  document.documentElement.classList.add('js');
+
+  const revealItems = [...document.querySelectorAll('[data-reveal]')];
+  if (!('IntersectionObserver' in window)) {
+    revealItems.forEach((item) => item.classList.add('is-visible'));
+  } else {
+    const observer = new IntersectionObserver((entries) => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue;
+        entry.target.classList.add('is-visible');
+        observer.unobserve(entry.target);
+      }
+    }, { threshold: 0.15, rootMargin: '0px 0px -6% 0px' });
+    revealItems.forEach((item) => observer.observe(item));
+  }
+
+  let progress = document.querySelector('.scroll-progress');
+  if (!progress) {
+    progress = document.createElement('div');
+    progress.className = 'scroll-progress';
+    progress.setAttribute('aria-hidden', 'true');
+    progress.append(document.createElement('span'));
+    document.body.append(progress);
+  }
+
+  let ticking = false;
+  const updateProgress = () => {
+    const max = document.documentElement.scrollHeight - window.innerHeight;
+    const value = max > 0 ? Math.min(100, Math.max(0, (window.scrollY / max) * 100)) : 0;
+    progress.style.setProperty('--scroll-progress', value.toFixed(2));
+    ticking = false;
+  };
+
+  const requestProgress = () => {
+    if (ticking) return;
+    ticking = true;
+    window.requestAnimationFrame(updateProgress);
+  };
+
+  window.addEventListener('scroll', requestProgress, { passive: true });
+  window.addEventListener('resize', requestProgress, { passive: true });
+  window.requestAnimationFrame(updateProgress);
 }
 
 function bindEvents() {
@@ -579,7 +625,7 @@ function fitResultFrame() {
   const image = $('genImage');
   const width = image.naturalWidth || 4;
   const height = image.naturalHeight || 5;
-  fitFrame($('resultCompare'), $('resultFrame'), width, height, { bottom: 76, x: 36, top: 18 });
+  fitFrame($('resultCompare'), $('resultFrame'), width, height, { bottom: 118, x: 44, top: 24 });
 }
 
 function fitFrame(container, frame, width, height, padding = {}) {
