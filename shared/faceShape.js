@@ -50,8 +50,75 @@ export const FACE_TYPES = {
 };
 
 // ---------------------------------------------------------------- 基础几何
-function toPx(landmarks, imgW, imgH) {
-  return landmarks.map((p) => ({ x: p.x * imgW, y: p.y * imgH, z: (p.z || 0) * imgW }));
+// 近似弱透视。x、y 按图像宽高还原，MediaPipe 的 z 与 x 同量纲，越小越靠近镜头。
+// 角度仅用于正面照质量控制，非相机标定得到的绝对角。正方向：向画面右转、低头、顺时针。
+export const POSE_LIMITS = { yaw: 18, pitch: 20, roll: 20 };
+const DEG = 180 / Math.PI;
+
+function prepareFace(landmarks, imgW, imgH) {
+  if (!Array.isArray(landmarks) || landmarks.length <= LM.cheekR) {
+    throw new Error('关键点数量不足，无法分析');
+  }
+  if (![imgW, imgH].every((n) => Number.isFinite(n) && n > 0)) {
+    throw new Error('图片宽高无效');
+  }
+  const p = {};
+  for (const index of Object.values(LM)) {
+    const point = landmarks[index];
+    if (!point || ![point.x, point.y, point.z ?? 0].every(Number.isFinite)) {
+      throw new Error(`关键点 ${index} 无效，请重新拍摄`);
+    }
+    p[index] = { x: point.x * imgW, y: point.y * imgH, z: (point.z ?? 0) * imgW };
+  }
+  const left = p[LM.cheekL], right = p[LM.cheekR];
+  const top = p[LM.foreheadTop], chin = p[LM.chin];
+  const width = dist(left, right);
+  if (width < 1 || dist(top, chin) < 1) throw new Error('人脸轮廓不完整，请重新拍摄');
+  const roll = Math.atan2(right.y - left.y, right.x - left.x);
+  const cos = Math.cos(roll), sin = Math.sin(roll);
+  // 先消除画面内旋转，避免侧倾影响中线对称度和俯仰判断。
+  for (const point of Object.values(p)) {
+    const { x, y } = point;
+    point.x = x * cos + y * sin;
+    point.y = y * cos - x * sin;
+  }
+  const depthPoints = [LM.cheekL, LM.cheekR, LM.foreheadTop, LM.chin];
+  const hasDepth = depthPoints.every((i) => Number.isFinite(landmarks[i].z)) &&
+    depthPoints.some((i) => p[i].z !== left.z);
+  let yaw, pitch;
+  if (hasDepth) {
+    yaw = Math.atan2(right.z - left.z, width);
+    const dz = (chin.z - top.z) * Math.cos(yaw) - (chin.x - top.x) * Math.sin(yaw);
+    pitch = Math.atan2(dz, chin.y - top.y);
+    // 小角度只作刚性旋转。用还原后的平面投影测量，避免把头部侧转误认为窄脸。
+    for (const point of Object.values(p)) {
+      const { x, y, z } = point;
+      point.x = x * Math.cos(yaw) + z * Math.sin(yaw);
+      point.y = y * Math.cos(pitch) + (z * Math.cos(yaw) - x * Math.sin(yaw)) * Math.sin(pitch);
+    }
+  } else {
+    // 无深度的旧数据：按鼻尖的相对位置粗估，不用估计的深度改写几何比例。
+    // 0.65、0.53、0.18 分别近似鼻尖突出量/脸宽、鼻尖高度比和鼻尖突出量/脸长。
+    const nose = p[LM.noseTip];
+    yaw = Math.atan2(nose.x - (left.x + right.x) / 2, width * 0.65);
+    pitch = Math.atan2(nose.y - top.y - 0.53 * (chin.y - top.y), 0.18 * dist(top, chin));
+  }
+  // 仅消除三角函数在边界上的浮点误差，恰好等于阈值时放行。
+  const exceeds = (angle, limit) => Math.abs(angle * DEG) - limit > 1e-8;
+  const reasons = [];
+  if (exceeds(yaw, POSE_LIMITS.yaw)) reasons.push('侧转过大，请正对镜头');
+  if (exceeds(pitch, POSE_LIMITS.pitch)) reasons.push(pitch > 0 ? '低头过多，请稍抬下巴' : '抬头过多，请稍收下巴');
+  if (exceeds(roll, POSE_LIMITS.roll)) reasons.push('头部倾斜，请将头摆正');
+  const pose = {
+    yaw: round(yaw * DEG), pitch: round(pitch * DEG), roll: round(roll * DEG),
+    method: hasDepth ? '3d' : '2d', needsRetake: reasons.length > 0,
+    message: reasons.length ? reasons.join('，') + '后重新拍摄' : '',
+  };
+  return { p, pose };
+}
+
+export function estimatePose(landmarks, imgW, imgH) {
+  return prepareFace(landmarks, imgW, imgH).pose;
 }
 
 function dist(a, b) {
@@ -74,11 +141,10 @@ function angleDeg(a, b, c) {
  * @param {number} imgH 图片高（像素）
  */
 export function extractMetrics(landmarks, imgW, imgH) {
-  if (!landmarks || landmarks.length < 400) {
-    throw new Error('关键点数量不足，无法分析');
-  }
-  const p = toPx(landmarks, imgW, imgH);
+  return measure(prepareFace(landmarks, imgW, imgH).p);
+}
 
+function measure(p) {
   const faceLength = dist(p[LM.foreheadTop], p[LM.chin]);
   const cheekWidth = dist(p[LM.cheekL], p[LM.cheekR]);
   const foreheadWidth = dist(p[LM.foreheadL], p[LM.foreheadR]);
@@ -100,6 +166,10 @@ export function extractMetrics(landmarks, imgW, imgH) {
   const symL = Math.abs(p[LM.cheekL].x - midX);
   const symR = Math.abs(p[LM.cheekR].x - midX);
   const symmetry = 1 - Math.abs(symL - symR) / (symL + symR || 1);
+
+  if ([faceLength, cheekWidth, foreheadWidth, jawWidth, chinWidth, lowerFaceLength].some((n) => !Number.isFinite(n) || n < 1)) {
+    throw new Error('人脸轮廓不完整，请重新拍摄');
+  }
 
   const m = {
     faceLength: round(faceLength),
@@ -131,9 +201,7 @@ function round(v, n = 1) {
  * 指标落在区间内得满分，偏离越远扣分越多，最后取总分最高者。
  * 优点：结论可解释、不会出现"硬阈值"导致的跳变。
  *
- * ⚠️ 区间为经验初值（参考人体测量学常见比例），尚未用标注样本校准。
- *    校准方法：收集 50-100 张标注脸型的照片，用 tools/extract_landmarks.py
- *    批量导出指标后重新拟合区间，再回来改这里。
+ * 保留经验区间作为参照，也用于超出小样本分布的输入。协调度 IDEAL 不用脸型标签拟合。
  */
 const PROFILES = {
   oval: { lengthWidthRatio: [1.3, 1.5], jawCheekRatio: [0.72, 0.86], foreheadCheekRatio: [0.86, 1.0], jawAngle: [125, 148], chinCheekRatio: [0.25, 0.42] },
@@ -167,7 +235,42 @@ function softRangeScore(value, [lo, hi]) {
   return Math.exp(-(t * t));
 }
 
-export function classify(metrics) {
+// 校准集：mihairazvan9/face-shapes-dataset 和 Huthaifa-Al-Manasrah/Face-Shape-Detector。
+// 64 张训练照中有 58 张通过姿态检查，另留 33 张仅用于测试。拟合步骤见 Python 工具。
+// 各类别区间以中位数为中心，宽度取各类四分位距的中位数，避免大方差类别占优。
+export const CALIBRATION = {
+  width: { lengthWidthRatio: 0.044625, jawCheekRatio: 0.033, foreheadCheekRatio: 0.037375, jawAngle: 2.5, chinCheekRatio: 0.015875 },
+  centers: {
+    oval: { lengthWidthRatio: 1.242, jawCheekRatio: 0.785, foreheadCheekRatio: 0.937, jawAngle: 132.4, chinCheekRatio: 0.308 },
+    round: { lengthWidthRatio: 1.159, jawCheekRatio: 0.794, foreheadCheekRatio: 0.953, jawAngle: 129.5, chinCheekRatio: 0.314 },
+    square: { lengthWidthRatio: 1.159, jawCheekRatio: 0.818, foreheadCheekRatio: 0.9315, jawAngle: 127.5, chinCheekRatio: 0.3235 },
+    long: { lengthWidthRatio: 1.287, jawCheekRatio: 0.8085, foreheadCheekRatio: 0.938, jawAngle: 133.15, chinCheekRatio: 0.322 },
+    heart: { lengthWidthRatio: 1.229, jawCheekRatio: 0.782, foreheadCheekRatio: 0.961, jawAngle: 132.8, chinCheekRatio: 0.316 },
+    diamond: { lengthWidthRatio: 1.204, jawCheekRatio: 0.805, foreheadCheekRatio: 0.943, jawAngle: 131, chinCheekRatio: 0.338 },
+  },
+};
+
+// 训练集留一验证后选取的相对权重。匹配度仅用于排序，不能当作准确率。
+const FIT_WEIGHTS = { lengthWidthRatio: 3, jawCheekRatio: 1, foreheadCheekRatio: 1, jawAngle: 3, chinCheekRatio: 2 };
+
+function calibratedScores(metrics, calibration) {
+  const scores = {};
+  const weights = Object.entries(FIT_WEIGHTS);
+  const total = weights.reduce((sum, [, w]) => sum + w, 0);
+  for (const type of Object.keys(FACE_TYPES)) {
+    const center = calibration.centers[type];
+    let distance2 = 0;
+    for (const [key, weight] of weights) {
+      const offset = (metrics[key] - center[key]) / calibration.width[key];
+      distance2 += weight * offset ** 2;
+    }
+    scores[type] = 100 * Math.exp(-distance2 / (2 * total));
+  }
+  // 最近类别的加权均方根距离仍超过两倍区间宽度时，使用原经验规则。
+  return Math.max(...Object.values(scores)) >= 100 * Math.exp(-2) ? scores : null;
+}
+
+function priorScores(metrics) {
   const scores = {};
   for (const [type, profile] of Object.entries(PROFILES)) {
     let total = 0;
@@ -179,14 +282,26 @@ export function classify(metrics) {
     }
     scores[type] = round((total / weightSum) * 100, 1);
   }
+  return scores;
+}
+
+/** 传入 null 可在同一批指标上复测校准前的经验规则。 */
+export function classify(metrics, calibration = CALIBRATION) {
+  for (const key of Object.keys(WEIGHTS)) {
+    if (!Number.isFinite(metrics?.[key])) throw new Error(`脸型指标无效：${key}`);
+  }
+  const fitted = calibration && calibratedScores(metrics, calibration);
+  const scores = fitted || priorScores(metrics);
   const ranked = Object.entries(scores).sort((a, b) => b[1] - a[1]);
+  for (const type of Object.keys(scores)) scores[type] = round(scores[type], 1);
   return {
     type: ranked[0][0],
     name: FACE_TYPES[ranked[0][0]].name,
     desc: FACE_TYPES[ranked[0][0]].desc,
-    confidence: ranked[0][1],
+    confidence: scores[ranked[0][0]],
+    method: fitted ? 'calibrated' : 'prior',
     scores,
-    runnerUp: { type: ranked[1][0], name: FACE_TYPES[ranked[1][0]].name, score: ranked[1][1] },
+    runnerUp: { type: ranked[1][0], name: FACE_TYPES[ranked[1][0]].name, score: scores[ranked[1][0]] },
   };
 }
 
@@ -282,8 +397,13 @@ export function describeMetrics(metrics, cls) {
 
 /** 一步完成：关键点 → 指标 + 脸型 + 评分 */
 export function analyzeLandmarks(landmarks, imgW, imgH) {
-  const metrics = extractMetrics(landmarks, imgW, imgH);
+  const { p, pose } = prepareFace(landmarks, imgW, imgH);
+  if (pose.needsRetake) {
+    // 现有 app.js 会显示错误消息并停止后续上传。
+    throw Object.assign(new Error(pose.message), { code: 'POSE_RETAKE', pose });
+  }
+  const metrics = measure(p);
   const shape = classify(metrics);
   const score = scoreFace(metrics);
-  return { metrics, shape, score, summary: describeMetrics(metrics, shape) };
+  return { metrics, shape, score, pose, summary: describeMetrics(metrics, shape) };
 }

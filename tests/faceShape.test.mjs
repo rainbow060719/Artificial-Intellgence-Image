@@ -7,7 +7,8 @@
  */
 import assert from 'node:assert/strict';
 import { readFileSync, existsSync } from 'node:fs';
-import { analyzeLandmarks, classify, extractMetrics } from '../shared/faceShape.js';
+import { analyzeLandmarks, classify, extractMetrics, estimatePose, CALIBRATION, POSE_LIMITS } from '../shared/faceShape.js';
+import { segmentHair, splitCategoryMask, disposeSegmenter } from '../public/segment.js';
 
 const W = 1000;
 const H = 1000;
@@ -85,6 +86,95 @@ for (const c of cases) {
   assert.throws(() => extractMetrics(new Array(10).fill({ x: 0, y: 0 }), W, H));
   console.log('✅ 关键点不足时正确报错');
 }
+
+// 实际校准区间与原先的合成极端样例分开验证，防止仅测到经验规则分支。
+for (const { expect } of cases) {
+  const result = classify(CALIBRATION.centers[expect]);
+  assert.equal(result.type, expect);
+  assert.equal(result.method, 'calibrated');
+  assert.equal(result.confidence, 100);
+  assert.notEqual(result.runnerUp.type, result.type);
+  assert.ok(Object.values(result.scores).every((v) => v >= 0 && v <= 100));
+}
+{
+  const m = { lengthWidthRatio: 1.16, jawCheekRatio: 0.821, foreheadCheekRatio: 0.93, jawAngle: 127, chinCheekRatio: 0.324 };
+  assert.equal(classify(m, null).type, 'round');
+  assert.equal(classify(m).type, 'square');
+  assert.equal(classify(extractMetrics(makeFace(cases[3].face), W, H)).method, 'prior');
+  assert.throws(() => classify({ ...m, jawAngle: NaN }), /指标无效/);
+}
+console.log('✅ 校准区间、经验规则与异常指标');
+
+// 给正脸施加已知三维刚性旋转，投影到非正方形图像；z 按宽度归一化。
+function rotate({ yaw = 0, pitch = 0, roll = 0 }) {
+  function turn(a, b, deg) {
+    const rad = deg * Math.PI / 180;
+    return [a * Math.cos(rad) - b * Math.sin(rad), a * Math.sin(rad) + b * Math.cos(rad)];
+  }
+  return makeFace(cases[1].face).map((point) => {
+    let x = point.x * W - 500, y = point.y * H - 450, z = 0;
+    [y, z] = turn(y, z, pitch);
+    [x, z] = turn(x, z, yaw);
+    [x, y] = turn(x, y, roll);
+    return { x: (x + 600) / 1200, y: (y + 450) / 900, z: z / 1200 };
+  });
+}
+
+{
+  const pts = rotate({ yaw: 12, pitch: -11, roll: 9 });
+  const original = structuredClone(pts);
+  const { metrics, pose } = analyzeLandmarks(pts, 1200, 900);
+  assert.deepEqual([pose.yaw, pose.pitch, pose.roll, pose.method, pose.needsRetake], [12, -11, 9, '3d', false]);
+  assert.deepEqual(metrics, extractMetrics(makeFace(cases[1].face), W, H));
+  assert.deepEqual(pts, original);
+  for (const [axis, sign, hint] of [
+    ['yaw', 1, '侧转'], ['yaw', -1, '侧转'], ['pitch', 1, '低头'],
+    ['pitch', -1, '抬头'], ['roll', 1, '倾斜'], ['roll', -1, '倾斜'],
+  ]) {
+    const angled = rotate({ [axis]: sign * (POSE_LIMITS[axis] + 5) });
+    assert.throws(() => analyzeLandmarks(angled, 1200, 900), (err) =>
+      err.code === 'POSE_RETAKE' && err.pose.needsRetake && err.message.includes(hint));
+    const mild = rotate({ [axis]: sign * POSE_LIMITS[axis] });
+    assert.equal(estimatePose(mild, 1200, 900).needsRetake, false);
+  }
+  const flat = makeFace(cases[1].face).map(({ x, y }) => ({ x, y }));
+  assert.equal(estimatePose(flat, W, H).method, '2d');
+  flat[1].x += 0.18;
+  assert.throws(() => analyzeLandmarks(flat, W, H), /侧转/);
+  assert.throws(() => extractMetrics(pts.slice(0, 454), 1200, 900), /关键点数量/);
+  assert.throws(() => extractMetrics(pts, 0, 900), /宽高/);
+  pts[454] = pts[234];
+  assert.throws(() => analyzeLandmarks(pts, 1200, 900), /轮廓/);
+  pts[454] = { x: 1, y: NaN };
+  assert.throws(() => extractMetrics(pts, 1200, 900), /关键点/);
+}
+console.log('✅ 姿态估计、重拍、非方图校正和损坏关键点');
+
+{
+  // 模拟任务返回值。close 后原数组失效，调用方仍可安全读取两张独立掩膜。
+  const labels = Uint8Array.of(0, 1, 2, 3, 4, 5);
+  const canvas = { width: 3, height: 2 };
+  let closed = 0;
+  const result = {
+    categoryMask: { ...canvas, getAsUint8Array: () => labels },
+    close() { closed++; labels.fill(0); },
+  };
+  const segmenter = { segment(input) { assert.equal(input, canvas); return result; } };
+  const masks = await segmentHair(canvas, { segmenter });
+  assert.equal(closed, 1);
+  assert.deepEqual([masks.width, masks.height], [3, 2]);
+  assert.deepEqual([...masks.hairMask], [0, 255, 0, 0, 0, 0]);
+  assert.deepEqual([...masks.faceMask], [0, 0, 0, 255, 0, 0]);
+  assert.throws(() => splitCategoryMask(labels, 3, 3), /掩膜/);
+  await assert.rejects(segmentHair(null), /画布/);
+  result.categoryMask.width = 1;
+  await assert.rejects(segmentHair(canvas, { segmenter }), /尺寸/);
+  result.categoryMask = null;
+  await assert.rejects(segmentHair(canvas, { segmenter }), /未输出/);
+  assert.equal(closed, 3);
+  await disposeSegmenter();
+}
+console.log('✅ 六类像素映射、掩膜独立性和错误时释放资源');
 
 // 可选：用真实关键点做一次冒烟验证（需要先用 tools/extract_landmarks.py 导出）
 const real = process.env.REAL_LANDMARKS;
