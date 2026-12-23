@@ -561,6 +561,24 @@ function canvasFromAny(source, width, height) {
   return new Promise((resolve) => {
     if (!source) return resolve(null);
 
+    // 分割模块返回 Uint8Array 掩膜（0 背景 / 255 前景），转成带 alpha 的画布。
+    if (ArrayBuffer.isView(source) && source.length === width * height) {
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const context = canvas.getContext('2d');
+      const imageData = new ImageData(width, height);
+      for (let i = 0; i < source.length; i += 1) {
+        const value = source[i];
+        imageData.data[i * 4] = 255;
+        imageData.data[i * 4 + 1] = 255;
+        imageData.data[i * 4 + 2] = 255;
+        imageData.data[i * 4 + 3] = value;
+      }
+      context.putImageData(imageData, 0, 0);
+      return resolve(canvas);
+    }
+
     if (source instanceof HTMLCanvasElement) {
       const canvas = document.createElement('canvas');
       canvas.width = width;
