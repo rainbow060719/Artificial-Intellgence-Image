@@ -1,0 +1,28 @@
+erDiagram
+  ANALYSES ||--o{ GENERATIONS : "analysis_id"
+
+  ANALYSES {
+    TEXT id PK "UUID"
+    INTEGER created_at "毫秒时间戳"
+    TEXT face_type "oval/round/square/long/heart/diamond"
+    REAL confidence "0-100"
+    INTEGER total_score "0-100"
+    TEXT metrics_json "几何指标 JSON"
+    TEXT shape_json "分类结果 JSON"
+    TEXT score_json "评分明细 JSON"
+    TEXT recommend_json "LLM 推荐 JSON"
+    TEXT recommend_src "llm / fallback"
+  }
+
+  GENERATIONS {
+    TEXT id PK "UUID"
+    TEXT analysis_id FK "analyses.id"
+    INTEGER created_at "毫秒时间戳"
+    TEXT hairstyle_name "发型名称"
+    TEXT hairstyle_prompt "生成提示词"
+    TEXT status "queued/running/done/failed"
+    TEXT model "图像编辑模型 ID"
+    TEXT image_path "/uploads/<taskId>.jpg"
+    TEXT note "备注"
+    TEXT error "失败原因"
+  }
