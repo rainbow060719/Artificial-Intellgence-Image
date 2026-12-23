@@ -4,19 +4,33 @@
  * 接口一览：
  *   GET  /api/health              健康检查 + 当前模型配置
  *   GET  /api/hairstyles          发型库
+ *   GET  /api/history             历史记录（支持筛选、分页、详情）
+ *   GET  /api/history/:id         单条历史详情
  *   POST /api/analyze             脸型指标 → 大模型描述与发型推荐
  *   POST /api/generate            提交效果图生成任务
  *   GET  /api/generate/:id        查询任务状态
- *   GET  /api/history             最近的分析与生成记录
+ *
+ * 安全约定：
+ *   - POST /api/analyze 与 /api/generate 在设置 ACCESS_CODE 后必须携带 X-Access-Code；
+ *   - 请求体上限 20MB，只接受 JSON；
+ *   - 静态文件做了目录穿越校验。
  */
 import http from 'node:http';
 import { createReadStream, existsSync, statSync } from 'node:fs';
-import { extname, join, normalize } from 'node:path';
+import { extname, join, normalize, resolve, sep } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { config, ROOT } from './config.js';
 import { recommend, HAIRSTYLES } from './lib/recommend.js';
 import { createJob, getJob, UPLOAD_DIR } from './lib/generate.js';
-import { saveAnalysis, saveGeneration, listAnalyses, listGenerations } from './lib/store.js';
+import db, {
+  saveAnalysis,
+  saveGeneration,
+  queryAnalyses,
+  queryGenerations,
+  getAnalysis,
+  getGeneration,
+} from './lib/store.js';
+import { FACE_TYPES } from '../shared/faceShape.js';
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -27,16 +41,41 @@ const MIME = {
   '.jpg': 'image/jpeg',
   '.jpeg': 'image/jpeg',
   '.png': 'image/png',
+  '.webp': 'image/webp',
   '.svg': 'image/svg+xml',
   '.wasm': 'application/wasm',
   '.task': 'application/octet-stream',
 };
 
 const MAX_BODY = 20 * 1024 * 1024; // 20MB，足够放一张 base64 照片
+const MAX_TEXT = {
+  hairstyleName: 80,
+  hairstylePrompt: 500,
+  shapeName: 40,
+  analysisId: 80,
+  model: 120,
+  q: 100,
+};
+
+const KIND_VALUES = new Set(['all', 'analyses', 'generations']);
+const STATUS_VALUES = new Set(['queued', 'running', 'done', 'failed']);
+const SOURCE_VALUES = new Set(['llm', 'fallback']);
+
+function apiError(statusCode, message, code, detail) {
+  const err = new Error(message);
+  err.statusCode = statusCode;
+  err.apiCode = code;
+  err.detail = detail;
+  return err;
+}
 
 function sendJson(res, status, data) {
   const body = JSON.stringify(data);
-  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+  });
   res.end(body);
 }
 
@@ -47,7 +86,7 @@ function readJsonBody(req) {
     req.on('data', (chunk) => {
       size += chunk.length;
       if (size > MAX_BODY) {
-        reject(Object.assign(new Error('请求体过大'), { statusCode: 413 }));
+        reject(apiError(413, '请求体过大（上限 20MB）', 'PAYLOAD_TOO_LARGE'));
         req.destroy();
         return;
       }
@@ -57,17 +96,17 @@ function readJsonBody(req) {
       try {
         resolve(chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {});
       } catch {
-        reject(Object.assign(new Error('请求体不是合法 JSON'), { statusCode: 400 }));
+        reject(apiError(400, '请求体不是合法 JSON', 'INVALID_JSON'));
       }
     });
-    req.on('error', reject);
+    req.on('error', (err) => reject(err));
   });
 }
 
 function serveStatic(res, baseDir, relPath) {
-  const safePath = normalize(relPath).replace(/^(\.\.[/\\])+/, '');
-  const filePath = join(baseDir, safePath);
-  if (!filePath.startsWith(baseDir) || !existsSync(filePath) || !statSync(filePath).isFile()) {
+  const base = resolve(baseDir);
+  const filePath = resolve(base, normalize(relPath).replace(/^(\.\.[/\\])+/, ''));
+  if ((filePath !== base && !filePath.startsWith(base + sep)) || !existsSync(filePath) || !statSync(filePath).isFile()) {
     res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
     res.end('404 Not Found');
     return;
@@ -79,6 +118,245 @@ function serveStatic(res, baseDir, relPath) {
   createReadStream(filePath).pipe(res);
 }
 
+// ---------------------------------------------------------------- 历史查询参数
+function textParam(raw, name, max = 100) {
+  if (raw === null || raw === undefined || raw === '') return null;
+  const value = String(raw).trim();
+  if (!value) return null;
+  if (value.length > max) throw apiError(400, `${name} 最长 ${max} 个字符`, 'INVALID_QUERY');
+  return value;
+}
+
+function enumParam(raw, name, allowed, fallback = null) {
+  const value = textParam(raw, name, 40);
+  if (value === null) return fallback;
+  if (!allowed.has(value)) {
+    throw apiError(400, `${name} 只能是 ${[...allowed].join(' / ')}`, 'INVALID_QUERY');
+  }
+  return value;
+}
+
+function intParam(raw, name, { fallback, min, max }) {
+  if (raw === null || raw === undefined || raw === '') return fallback;
+  if (!/^\d+$/.test(String(raw))) throw apiError(400, `${name} 必须是整数`, 'INVALID_QUERY');
+  const n = Number(raw);
+  if (!Number.isSafeInteger(n) || n < min || n > max) {
+    throw apiError(400, `${name} 必须在 ${min}–${max} 之间`, 'INVALID_QUERY');
+  }
+  return n;
+}
+
+function timeParam(raw, name) {
+  if (raw === null || raw === undefined || raw === '') return null;
+  const value = String(raw).trim();
+  if (/^\d+$/.test(value)) {
+    const n = Number(value);
+    if (!Number.isSafeInteger(n) || n < 0) throw apiError(400, `${name} 不是合法时间戳`, 'INVALID_QUERY');
+    return n;
+  }
+  const ms = Date.parse(value);
+  if (!Number.isFinite(ms)) throw apiError(400, `${name} 不是合法时间（支持 ISO 8601 或毫秒时间戳）`, 'INVALID_QUERY');
+  return ms;
+}
+
+function boolParam(raw, name, fallback = false) {
+  if (raw === null || raw === undefined || raw === '') return fallback;
+  const value = String(raw).toLowerCase();
+  if (['1', 'true', 'yes', 'on'].includes(value)) return true;
+  if (['0', 'false', 'no', 'off'].includes(value)) return false;
+  throw apiError(400, `${name} 只能是 true/false 或 1/0`, 'INVALID_QUERY');
+}
+
+function parseHistoryQuery(url) {
+  const params = url.searchParams;
+  const kind = enumParam(params.get('kind'), 'kind', KIND_VALUES, 'all');
+  const limit = intParam(params.get('limit'), 'limit', { fallback: 20, min: 1, max: 100 });
+  const offset = intParam(params.get('offset'), 'offset', { fallback: 0, min: 0, max: 1_000_000 });
+  const order = enumParam(params.get('order'), 'order', new Set(['asc', 'desc']), 'desc');
+  const faceType = enumParam(params.get('faceType'), 'faceType', new Set(Object.keys(FACE_TYPES)), null);
+  const source = enumParam(params.get('source'), 'source', SOURCE_VALUES, null);
+  const status = enumParam(params.get('status'), 'status', STATUS_VALUES, null);
+  const minScore = params.has('minScore') ? intParam(params.get('minScore'), 'minScore', { fallback: null, min: 0, max: 100 }) : null;
+  const maxScore = params.has('maxScore') ? intParam(params.get('maxScore'), 'maxScore', { fallback: null, min: 0, max: 100 }) : null;
+  if (minScore !== null && maxScore !== null && minScore > maxScore) {
+    throw apiError(400, 'minScore 不能大于 maxScore', 'INVALID_QUERY');
+  }
+  const since = timeParam(params.get('since'), 'since');
+  const until = timeParam(params.get('until'), 'until');
+  if (since !== null && until !== null && since > until) {
+    throw apiError(400, 'since 不能晚于 until', 'INVALID_QUERY');
+  }
+  const detail = boolParam(params.get('detail'), 'detail', false);
+  const model = textParam(params.get('model'), 'model', MAX_TEXT.model);
+  const analysisId = textParam(params.get('analysisId'), 'analysisId', MAX_TEXT.analysisId);
+  const q = textParam(params.get('q'), 'q', MAX_TEXT.q);
+
+  const query = {
+    kind,
+    limit,
+    offset,
+    order,
+    faceType,
+    source,
+    status,
+    model,
+    analysisId,
+    minScore,
+    maxScore,
+    since,
+    until,
+    q,
+    detail,
+  };
+  const applied = {
+    ...query,
+    since: since === null ? null : new Date(since).toISOString(),
+    until: until === null ? null : new Date(until).toISOString(),
+  };
+  return { ...query, applied };
+}
+
+function handleHistory(url, res) {
+  const q = parseHistoryQuery(url);
+  const payload = {
+    kind: q.kind,
+    filters: q.applied,
+    pagination: { limit: q.limit, offset: q.offset, order: q.order },
+  };
+  if (q.kind === 'all' || q.kind === 'analyses') {
+    const result = queryAnalyses(q);
+    payload.analyses = result.items;
+    payload.pagination.analyses = {
+      total: result.total,
+      returned: result.items.length,
+      hasMore: result.hasMore,
+    };
+  }
+  if (q.kind === 'all' || q.kind === 'generations') {
+    const result = queryGenerations(q);
+    payload.generations = result.items;
+    payload.pagination.generations = {
+      total: result.total,
+      returned: result.items.length,
+      hasMore: result.hasMore,
+    };
+  }
+  return sendJson(res, 200, payload);
+}
+
+function handleHistoryDetail(url, res) {
+  const raw = url.pathname.slice('/api/history/'.length);
+  if (!raw || raw.includes('/')) throw apiError(400, '历史记录 ID 不合法', 'INVALID_HISTORY_ID');
+  let id;
+  try {
+    id = decodeURIComponent(raw);
+  } catch {
+    throw apiError(400, '历史记录 ID 编码不合法', 'INVALID_HISTORY_ID');
+  }
+  if (id.length > 80) throw apiError(400, '历史记录 ID 过长', 'INVALID_HISTORY_ID');
+  const kind = enumParam(url.searchParams.get('kind'), 'kind', new Set(['all', 'analyses', 'generations']), 'all');
+
+  const analysis = kind === 'generations' ? null : getAnalysis(id);
+  const generation = kind === 'analyses' ? null : getGeneration(id);
+  if (!analysis && !generation) {
+    return sendJson(res, 404, { error: '历史记录不存在', code: 'HISTORY_NOT_FOUND' });
+  }
+  if (analysis && generation) {
+    return sendJson(res, 200, { kind: 'analysis', item: analysis, also: { kind: 'generation', item: generation } });
+  }
+  return sendJson(res, 200, analysis ? { kind: 'analysis', item: analysis } : { kind: 'generation', item: generation });
+}
+
+// ---------------------------------------------------------------- 分析入参与校验
+const REQUIRED_METRICS = [
+  'lengthWidthRatio',
+  'lowerFaceRatio',
+  'foreheadCheekRatio',
+  'jawCheekRatio',
+  'chinCheekRatio',
+  'jawAngle',
+  'symmetry',
+];
+
+function isImageDataUrl(value) {
+  return typeof value === 'string' && /^data:image\/(?:jpeg|jpg|png|webp);base64,/i.test(value);
+}
+
+function assertImageDataUrl(value, name = 'image') {
+  if (!isImageDataUrl(value)) {
+    throw apiError(400, `${name} 必须是 data:image/jpeg|png|webp;base64,... 格式`, 'INVALID_IMAGE');
+  }
+}
+
+/**
+ * 校验前端传来的脸型分析结果。
+ *
+ * 没检测到人脸时前端根本不会调用 /api/analyze，但接口仍做一层防御：
+ *   - faceDetected === false 或缺少 metrics/shape/score → 422 NO_FACE；
+ *   - 指标缺字段、超出物理范围、脸型类别未知 → 422 INVALID_ANALYSIS。
+ */
+function normalizeAnalyzePayload(body) {
+  if (body.faceDetected === false) {
+    throw apiError(422, '未检测到人脸，请上传一张正面清晰的照片', 'NO_FACE');
+  }
+  const { metrics, shape, score, image } = body;
+  if (
+    !metrics || typeof metrics !== 'object' || Array.isArray(metrics) ||
+    !shape || typeof shape !== 'object' || Array.isArray(shape) ||
+    !score || typeof score !== 'object' || Array.isArray(score)
+  ) {
+    throw apiError(422, '未检测到有效人脸数据：缺少 metrics / shape / score', 'NO_FACE');
+  }
+
+  const missing = REQUIRED_METRICS.filter((key) => !Number.isFinite(Number(metrics[key])));
+  if (missing.length) {
+    throw apiError(422, `人脸指标不完整：缺少 ${missing.join('、')}`, 'INVALID_ANALYSIS', { missing });
+  }
+
+  const invalid = [];
+  for (const key of ['lengthWidthRatio', 'lowerFaceRatio', 'foreheadCheekRatio', 'jawCheekRatio', 'chinCheekRatio']) {
+    const value = Number(metrics[key]);
+    if (value <= 0 || value > 5) invalid.push(`${key}=${value}`);
+  }
+  const jawAngle = Number(metrics.jawAngle);
+  if (jawAngle <= 0 || jawAngle >= 180) invalid.push(`jawAngle=${jawAngle}`);
+  const symmetry = Number(metrics.symmetry);
+  if (symmetry < 0 || symmetry > 1) invalid.push(`symmetry=${symmetry}`);
+  if (invalid.length) {
+    throw apiError(422, `人脸指标超出合理范围：${invalid.join('、')}`, 'INVALID_ANALYSIS', { invalid });
+  }
+
+  if (!FACE_TYPES[shape.type]) {
+    throw apiError(422, `未知脸型类别：${shape.type}`, 'INVALID_ANALYSIS');
+  }
+  const confidence = Number(shape.confidence);
+  if (!Number.isFinite(confidence) || confidence < 0 || confidence > 100) {
+    throw apiError(422, 'shape.confidence 必须在 0–100 之间', 'INVALID_ANALYSIS');
+  }
+  const total = Number(score.total);
+  if (!Number.isFinite(total) || total < 0 || total > 100) {
+    throw apiError(422, 'score.total 必须在 0–100 之间', 'INVALID_ANALYSIS');
+  }
+  if (image !== undefined && image !== null && image !== '') assertImageDataUrl(image);
+
+  return {
+    metrics,
+    shape: {
+      ...shape,
+      name: shape.name || FACE_TYPES[shape.type].name,
+      desc: shape.desc || FACE_TYPES[shape.type].desc,
+      confidence: Math.round(confidence * 10) / 10,
+      runnerUp:
+        shape.runnerUp && typeof shape.runnerUp === 'object'
+          ? shape.runnerUp
+          : { type: '', name: '无明显次要倾向', score: 0 },
+    },
+    score: { ...score, total: Math.round(total), level: score.level || '—' },
+    image: image || null,
+  };
+}
+
+// ---------------------------------------------------------------- API 路由
 async function handleApi(req, res, url) {
   const path = url.pathname;
 
@@ -87,7 +365,7 @@ async function handleApi(req, res, url) {
   if (config.accessCode && protectedRoute) {
     const provided = req.headers['x-access-code'] || '';
     if (provided !== config.accessCode) {
-      return sendJson(res, 401, { error: '需要访问口令', needCode: true });
+      return sendJson(res, 401, { error: '需要访问口令', code: 'ACCESS_CODE_REQUIRED', needCode: true });
     }
   }
 
@@ -96,6 +374,8 @@ async function handleApi(req, res, url) {
       ok: true,
       apiKeyConfigured: Boolean(config.apiKey),
       accessCodeRequired: Boolean(config.accessCode),
+      store: db ? 'sqlite' : 'json',
+      historyQuery: true,
       models: {
         text: config.textModel,
         vision: config.useVisionCheck ? config.visionModel : null,
@@ -110,26 +390,32 @@ async function handleApi(req, res, url) {
   }
 
   if (req.method === 'GET' && path === '/api/history') {
-    return sendJson(res, 200, { analyses: listAnalyses(20), generations: listGenerations(20) });
+    return handleHistory(url, res);
+  }
+
+  if (req.method === 'GET' && path.startsWith('/api/history/')) {
+    return handleHistoryDetail(url, res);
   }
 
   // POST /api/analyze —— 接收前端算好的几何指标，交给大模型生成描述与推荐
   if (req.method === 'POST' && path === '/api/analyze') {
     const body = await readJsonBody(req);
-    const { metrics, shape, score, image } = body;
-    if (!metrics || !shape || !score) {
-      return sendJson(res, 400, { error: '缺少 metrics / shape / score' });
-    }
-    const rec = await recommend({ metrics, shape, score, imageDataUrl: image });
+    const payload = normalizeAnalyzePayload(body);
+    const rec = await recommend({
+      metrics: payload.metrics,
+      shape: payload.shape,
+      score: payload.score,
+      imageDataUrl: payload.image,
+    });
     const analysisId = randomUUID();
     saveAnalysis({
       id: analysisId,
-      faceType: shape.type,
-      confidence: shape.confidence,
-      totalScore: score.total,
-      metrics,
-      shape,
-      score,
+      faceType: payload.shape.type,
+      confidence: payload.shape.confidence,
+      totalScore: payload.score.total,
+      metrics: payload.metrics,
+      shape: payload.shape,
+      score: payload.score,
       recommend: rec,
       recommendSrc: rec.source,
     });
@@ -141,42 +427,79 @@ async function handleApi(req, res, url) {
     const body = await readJsonBody(req);
     const { analysisId, image, hairstyleName, hairstylePrompt, shapeName } = body;
     if (!image || !hairstyleName) {
-      return sendJson(res, 400, { error: '缺少 image / hairstyleName' });
+      throw apiError(400, '缺少 image / hairstyleName', 'MISSING_FIELDS');
     }
+    assertImageDataUrl(image);
+    if (typeof hairstyleName !== 'string' || !hairstyleName.trim() || hairstyleName.trim().length > MAX_TEXT.hairstyleName) {
+      throw apiError(400, `hairstyleName 必须是 1–${MAX_TEXT.hairstyleName} 个字符`, 'INVALID_HAIRSTYLE');
+    }
+    if (hairstylePrompt !== undefined && hairstylePrompt !== null && hairstylePrompt !== '') {
+      if (typeof hairstylePrompt !== 'string' || hairstylePrompt.length > MAX_TEXT.hairstylePrompt) {
+        throw apiError(400, `hairstylePrompt 最长 ${MAX_TEXT.hairstylePrompt} 个字符`, 'INVALID_HAIRSTYLE');
+      }
+    }
+    if (shapeName !== undefined && shapeName !== null && shapeName !== '') {
+      if (typeof shapeName !== 'string' || shapeName.length > MAX_TEXT.shapeName) {
+        throw apiError(400, `shapeName 最长 ${MAX_TEXT.shapeName} 个字符`, 'INVALID_HAIRSTYLE');
+      }
+    }
+    if (analysisId) {
+      if (typeof analysisId !== 'string' || analysisId.length > MAX_TEXT.analysisId) {
+        throw apiError(400, 'analysisId 不合法', 'INVALID_ANALYSIS_ID');
+      }
+      if (!getAnalysis(analysisId)) {
+        throw apiError(404, 'analysisId 对应的分析记录不存在', 'ANALYSIS_NOT_FOUND');
+      }
+    }
+
     const job = createJob({
-      analysisId,
+      analysisId: analysisId || null,
       imageDataUrl: image,
-      hairstyleName,
-      hairstylePrompt: hairstylePrompt || hairstyleName,
-      shapeName,
+      hairstyleName: hairstyleName.trim(),
+      hairstylePrompt: (hairstylePrompt || hairstyleName).trim(),
+      shapeName: shapeName || '',
     });
     saveGeneration(job);
-    return sendJson(res, 202, { taskId: job.id, status: job.status });
+    return sendJson(res, 202, {
+      taskId: job.id,
+      status: job.status,
+      pollUrl: `/api/generate/${job.id}`,
+      pollAfterMs: 2000,
+    });
   }
 
   // GET /api/generate/:id —— 查询任务
   if (req.method === 'GET' && path.startsWith('/api/generate/')) {
     const id = path.slice('/api/generate/'.length);
+    if (!id || id.includes('/')) {
+      return sendJson(res, 400, { error: '任务 ID 不合法', code: 'INVALID_TASK_ID' });
+    }
     const job = getJob(id);
-    if (!job) return sendJson(res, 404, { error: '任务不存在或服务已重启' });
+    if (!job) return sendJson(res, 404, { error: '任务不存在或服务已重启', code: 'TASK_NOT_FOUND' });
     saveGeneration(job);
+    const terminal = job.status === 'done' || job.status === 'failed';
     return sendJson(res, 200, {
       taskId: job.id,
       status: job.status,
+      progress: job.status === 'done' ? 100 : job.status === 'failed' ? 100 : job.status === 'running' ? 60 : 0,
       imageUrl: job.imageUrl,
       model: job.model,
       note: job.note,
       error: job.error,
       hairstyleName: job.hairstyleName,
+      createdAt: new Date(job.createdAt).toISOString(),
+      updatedAt: new Date(job.updatedAt).toISOString(),
+      pollAfterMs: terminal ? null : 2000,
     });
   }
 
-  return sendJson(res, 404, { error: '未知接口' });
+  return sendJson(res, 404, { error: '未知接口', code: 'NOT_FOUND' });
 }
 
 const server = http.createServer(async (req, res) => {
-  const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+  let url;
   try {
+    url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
     if (url.pathname.startsWith('/api/')) {
       await handleApi(req, res, url);
       return;
@@ -191,14 +514,25 @@ const server = http.createServer(async (req, res) => {
     return serveStatic(res, join(ROOT, 'public'), rel);
   } catch (e) {
     const status = e.statusCode || 500;
-    console.error(`[${new Date().toISOString()}] ${req.method} ${url.pathname} -> ${status}: ${e.message}`);
-    if (!res.headersSent) sendJson(res, status, { error: e.message, detail: e.detail || '' });
+    console.error(`[${new Date().toISOString()}] ${req.method} ${url?.pathname || req.url} -> ${status}: ${e.message}`);
+    if (!res.headersSent) {
+      sendJson(res, status, { error: e.message, code: e.apiCode || undefined, detail: e.detail || '' });
+    } else {
+      res.destroy();
+    }
   }
 });
 
+server.on('error', (e) => {
+  console.error(`FaceFit 启动失败：${e.message}`);
+  process.exitCode = 1;
+});
+
 server.listen(config.port, () => {
-  console.log(`FaceFit 已启动： http://localhost:${config.port}`);
+  const address = server.address();
+  const port = address && typeof address === 'object' ? address.port : config.port;
+  console.log(`FaceFit 已启动： http://localhost:${port}`);
   console.log(`文本模型：${config.textModel}`);
-  console.log(`图像编辑：${config.editModel}（兜底：${config.fallbackImageModel}）`);
-  if (!config.apiKey) console.warn('⚠️ 未检测到 SF_API_KEY，大模型相关接口将返回错误');
+  console.log(`图像编辑：${config.editModel}（兜底：${config.fallbackImageModel || '未启用'}）`);
+  if (!config.apiKey) console.warn('⚠️ 未检测到 SF_API_KEY，大模型相关接口将返回错误或走本地规则兜底');
 });

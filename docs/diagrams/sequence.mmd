@@ -1,0 +1,35 @@
+sequenceDiagram
+  autonumber
+  participant B as 浏览器
+  participant S as Node 服务
+  participant DB as SQLite / JSON
+  participant LLM as 硅基流动
+
+  B->>S: POST /api/analyze（metrics/shape/score/image）
+  S->>S: 口令校验 + 指标合法性校验
+  alt 开启视觉交叉校验
+    S->>LLM: chat/completions（照片 + 脸型判断）
+    LLM-->>S: {faceType, reason}
+  end
+  S->>LLM: chat/completions（指标 + 照片 + 推荐 JSON）
+  LLM-->>S: {description, recommendations, avoid}
+  S->>DB: INSERT analyses
+  S-->>B: 200 {analysisId, source, recommendations, crossCheck}
+
+  B->>S: POST /api/generate（analysisId/image/hairstylePrompt）
+  S->>DB: INSERT generations（queued）
+  S-->>B: 202 {taskId, pollUrl}
+  S->>LLM: images/generations（图像编辑）
+  LLM-->>S: image URL
+  S->>S: 下载图片到 uploads/
+  S->>DB: UPDATE generations（done）
+
+  loop 前端每 2 秒轮询
+    B->>S: GET /api/generate/:id
+    S->>DB: UPSERT generations
+    S-->>B: {status, progress, imageUrl}
+  end
+
+  B->>S: GET /api/history?kind=all&...
+  S->>DB: SELECT ... WHERE ... LIMIT/OFFSET
+  S-->>B: {analyses, generations, pagination}
