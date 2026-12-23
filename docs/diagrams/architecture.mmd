@@ -1,0 +1,47 @@
+flowchart LR
+  subgraph U["用户与前端"]
+    B["浏览器 UI<br/>上传 / 摄像头 / 结果展示 / 历史"]
+    M["移动端适配<br/>（规划）"]
+  end
+
+  subgraph C["本地 CV（免费、可解释）"]
+    MP["MediaPipe FaceLandmarker<br/>478 关键点"]
+    FS["shared/faceShape.js<br/>指标 / 6 类脸型 / 协调度评分"]
+    EN["public/enhance.js<br/>去噪 / CLAHE / Gamma / 锐化 / 对齐（规划）"]
+    SG["public/segment.js<br/>selfie_multiclass 掩膜（规划）"]
+  end
+
+  subgraph S["Node.js 后端（零依赖）"]
+    R["HTTP Router<br/>静态文件 + /api/* + 口令校验"]
+    A["POST /api/analyze<br/>校验 → 推荐 → 落库"]
+    G["POST /api/generate<br/>串行队列 + 超时 / 重试"]
+    H["GET /api/history<br/>筛选 / 分页 / 详情"]
+    ST["store.js<br/>SQLite 优先，JSON 降级"]
+  end
+
+  subgraph X["外部模型（硅基流动，可替换）"]
+    LLM["Chat Completions<br/>Qwen3-VL-32B / 8B"]
+    IMG["Images Generations<br/>Qwen-Image-Edit-2509"]
+  end
+
+  subgraph D["持久化"]
+    DB[("data/facefit.db<br/>analyses / generations")]
+    UP["uploads/&lt;taskId&gt;.jpg"]
+  end
+
+  B --> MP --> FS --> A
+  B -. 规划 .-> EN
+  B -. 规划 .-> SG
+  B -->|"fetch /api/*"| R
+  R --> A
+  R --> G
+  R --> H
+  A --> LLM
+  G --> IMG
+  A --> ST
+  G --> ST
+  H --> ST
+  ST --> DB
+  IMG --> UP
+  UP -. 静态下载 .-> B
+  M -.-> B
