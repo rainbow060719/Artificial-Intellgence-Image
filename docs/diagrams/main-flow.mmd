@@ -1,0 +1,30 @@
+flowchart TD
+  START([开始]) --> UP[上传照片 / 摄像头拍照]
+  UP --> RS[前端缩放到 1024px 以内]
+  RS --> MP[MediaPipe 提取 478 个关键点]
+  MP --> FACE{检测到人脸?}
+  FACE -- 否 --> RETRY[提示换一张正面清晰照片] --> UP
+  FACE -- 是 --> MET[计算几何指标<br/>长宽比 / 下颌比 / 额头比 / 对称度 ...]
+  MET --> CLS[脸型分类 + 协调度评分]
+  CLS --> AN[POST /api/analyze<br/>metrics + shape + score + image]
+  AN --> AUTH{口令正确?}
+  AUTH -- 否 --> CODE[401 需要访问口令<br/>前端提示输入] --> AN
+  AUTH -- 是 --> VALID{指标完整且在合理范围?}
+  VALID -- 否 --> ERR[422 NO_FACE / INVALID_ANALYSIS] --> RETRY
+  VALID -- 是 --> LLM[多模态推荐<br/>视觉交叉校验 + JSON 输出]
+  LLM --> OK{模型调用成功?}
+  OK -- 否 --> FB[本地规则推荐<br/>source=fallback]
+  OK -- 是 --> SAVE[保存 analyses<br/>返回 analysisId]
+  FB --> SAVE
+  SAVE --> SHOW[展示 3 条推荐 + 2 条规避项]
+  SHOW --> SEL[用户选择一款发型]
+  SEL --> GEN[POST /api/generate<br/>image + hairstylePrompt]
+  GEN --> QUEUE[串行队列 + 最小间隔]
+  QUEUE --> EDIT[图像编辑模型<br/>保留本人脸只换发型]
+  EDIT --> DONE{成功?}
+  DONE -- 是 --> IMG[下载图片到 uploads/<br/>generations done]
+  DONE -- 否 --> FAIL[generations failed<br/>返回错误原因]
+  IMG --> POLL[前端每 2s 轮询<br/>展示 / 下载]
+  FAIL --> RETRYBTN[失败重试按钮] --> GEN
+  POLL --> HIS[GET /api/history<br/>按脸型 / 状态 / 时间 / 关键词查询]
+  HIS --> END([结束])
