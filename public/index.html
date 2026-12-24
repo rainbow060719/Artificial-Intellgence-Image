@@ -23,6 +23,7 @@
 
       <div class="masthead-meta">
         <span class="masthead-note">FACE · HAIR · CUT</span>
+        <button class="link-btn masthead-history" id="historyOpenBtn" type="button">历史</button>
         <span class="model-pill" id="modelPill" data-state="loading">
           <span class="status-dot" aria-hidden="true"></span>
           <span id="modelStatusText">模型加载中</span>
@@ -49,7 +50,7 @@
         <h1 id="heroTitle">不是换一张脸，<br /><em>是找到</em>更适合你的<br /><span class="hero-accent">那一款</span>。</h1>
         <p class="hero-lede">
           我们先读你的面部比例——额宽、颧宽、下颌与下庭的长度，再把这些数字翻译成发型语言。
-          整个过程在浏览器里完成，照片只在你和这台服务之间流转。
+          关键点检测在你的浏览器里完成；提交分析或生成时，照片会上传到本服务，并发送给硅基流动的视觉与图像模型。
         </p>
 
         <div class="hero-actions">
@@ -61,12 +62,12 @@
           <input type="file" id="fileInput" accept="image/jpeg,image/png,image/webp" hidden />
         </div>
 
-        <p class="microcopy">JPG / PNG / WebP · 不超过 10MB · 建议正脸、光线均匀</p>
+        <p class="microcopy">JPG / PNG / WebP · 不超过 10MB · 建议正脸、光线均匀 · 上传前请确认你拥有这张照片的使用权</p>
 
         <div class="alert hidden" id="uploadAlert" role="alert"></div>
 
         <ol class="hero-notes">
-          <li><span>01</span><strong>本地关键点检测</strong><small>照片不先上传</small></li>
+          <li><span>01</span><strong>本地关键点检测</strong><small>分析时再上传</small></li>
           <li><span>02</span><strong>可解释的比例报告</strong><small>先量脸，再推荐</small></li>
           <li><span>03</span><strong>失败可重试</strong><small>原图始终保留</small></li>
         </ol>
@@ -119,7 +120,8 @@
 
           <div class="stage-canvas" id="stageCanvas">
             <div class="canvas-frame" id="canvasFrame">
-              <canvas id="previewCanvas" aria-label="原始照片"></canvas>
+              <canvas id="previewCanvas" aria-label="当前工作照片"></canvas>
+              <canvas id="originalCanvas" class="stage-layer layer-original hidden" aria-label="原始照片"></canvas>
               <canvas id="enhancedCanvas" class="stage-layer layer-enhanced hidden" aria-label="增强后的照片"></canvas>
               <canvas id="overlayCanvas" class="stage-layer hidden" aria-label="人脸关键点"></canvas>
               <canvas id="maskCanvas" class="stage-layer hidden" aria-label="头发与面部区域分割掩膜"></canvas>
@@ -291,8 +293,8 @@
         </div>
 
         <div class="gen-error hidden" id="genError" role="alert">
-          <p class="gen-error-kicker">RENDER INTERRUPTED</p>
-          <p class="gen-error-title">渲染中断</p>
+          <p class="gen-error-kicker" id="genErrorKicker">RENDER INTERRUPTED</p>
+          <p class="gen-error-title" id="genErrorTitle">渲染中断</p>
           <p class="gen-error-text" id="genErrorText"></p>
           <button class="btn btn-primary" id="retryBtn" type="button">原样重试</button>
         </div>
@@ -310,7 +312,7 @@
     <footer class="footer" data-reveal>
       <div class="footer-mark">FaceFit<span>.</span></div>
       <div class="footer-grid">
-        <p>照片只用于本次分析与生成，不会公开展示。历史记录保存在本服务。</p>
+        <p>关键点检测在本地完成；分析与生成时照片会传到本服务，并发送给硅基流动模型。历史记录保存脸型分数、推荐与生成结果，不保存原始上传照片。</p>
         <p class="footer-meta">FACE STUDY / 001<br />课程设计 · 多模态脸型分析与发型推荐</p>
       </div>
     </footer>
@@ -355,6 +357,36 @@
         <button class="btn btn-primary" id="accessSubmit" type="submit">继续</button>
       </div>
     </form>
+  </dialog>
+
+  <dialog class="dialog history-dialog" id="historyDialog" aria-labelledby="historyTitle">
+    <div class="dialog-head">
+      <div>
+        <p class="eyebrow"><span>ARCHIVE</span> HISTORY</p>
+        <h2 id="historyTitle">历史记录</h2>
+      </div>
+      <button class="icon-btn" id="historyCloseBtn" type="button" aria-label="关闭历史记录">×</button>
+    </div>
+    <div class="dialog-body history-body">
+      <div class="history-toolbar">
+        <div class="history-tabs" role="tablist" aria-label="历史类型">
+          <button class="history-tab is-active" type="button" data-history-kind="all" role="tab" aria-selected="true">全部</button>
+          <button class="history-tab" type="button" data-history-kind="analyses" role="tab" aria-selected="false">分析</button>
+          <button class="history-tab" type="button" data-history-kind="generations" role="tab" aria-selected="false">效果图</button>
+        </div>
+        <button class="link-btn" id="historyRefreshBtn" type="button">刷新</button>
+      </div>
+      <p class="history-status" id="historyStatus" aria-live="polite">打开后读取本机记录。</p>
+      <div class="history-list" id="historyList"></div>
+      <div class="history-empty hidden" id="historyEmpty">
+        <p class="history-empty-title">还没有记录</p>
+        <p class="history-empty-copy">完成一次分析或生成后，结果会出现在这里。</p>
+      </div>
+      <div class="history-detail hidden" id="historyDetail">
+        <button class="link-btn history-back" id="historyBackBtn" type="button">← 返回列表</button>
+        <div id="historyDetailBody"></div>
+      </div>
+    </div>
   </dialog>
 
   <script type="module" src="/app.js"></script>
