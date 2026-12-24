@@ -97,3 +97,27 @@ facefit/
 5. **限流**：图像生成 IPM=2、IPD=400，后端已做串行队列与最小间隔，前端仍需补排队进度提示。
 6. **成本**：一次完整流程约 ¥0.31（推荐 ≈¥0.01 + 校验 ≈¥0.001 + 效果图 ¥0.30）。按 IPD=400 计算，每天最多约 400 张效果图。
 7. **合规**：生成的图片默认带"AI 生成"水印；关闭水印（`X-Enable-Watermark: 0`）后开发者有义务自行添加。照片属于敏感个人信息，报告里要写明处理方式。
+
+## 图像增强与预处理模块（`enhance/` + `public/enhance.js`）
+
+上传照片先过一道增强链再做关键点，能明显压低关键点抖动（20 张真人照实测：平均漂移 0.39% 眼距）。模块零依赖、单文件，纯 `ImageData` 运算，可直接在浏览器里跑。
+
+- 入口：`public/enhance.js`（`window.FaceEnhance`）
+- 演示页：启动后访问 `/enhance/demo.html`，选中照片立即出「原图 vs 增强后」对比
+- 实验与文档：`enhance/README.md`、`enhance/REPORT.md`（20 页报告，含参数选择理由与稳定性实验）、`enhance/docs/算子参数与选择理由.docx`
+- 自测：`node enhance/tools/test_enhance.mjs`（41 项断言，零依赖、不需要浏览器）
+
+接入时先用 MediaPipe 取 5 个关键点，再把 `processPhoto` 的结果交回原流程：
+
+```js
+const r = FaceEnhance.processPhoto({
+  imageData, width, height,
+  landmarks: [leftEye, rightEye, nose, mouthLeft, mouthRight], // MediaPipe 478 点里的 (468,473,1,61,291)
+  align: true,            // true=对齐并统一裁到 512×640；false=只做光度增强、不裁不缩放
+  preset: 'balanced'      // natural | balanced | strong
+});
+// r.aligned: ImageData 512×640（align=true 时）
+// r.degraded: { noAlign, lowRes, lowLight, noisy, blurred, extremePose }
+```
+
+说明：`public/enhance.js` 是前端集成副本，`enhance/public/enhance.js` 是给 `enhance/tools/` 脚本用的同一份文件（脚本里用相对路径 `../public/enhance.js`），改代码时两份同步。
