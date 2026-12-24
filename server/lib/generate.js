@@ -25,9 +25,16 @@ const queue = [];
 let running = 0;
 let lastStartAt = 0;
 
-function enqueue(task) {
+function refreshQueuePositions() {
+  queue.forEach((entry, index) => {
+    if (entry.job) entry.job.queuePosition = index + 1;
+  });
+}
+
+function enqueue(task, job = null) {
   return new Promise((resolve, reject) => {
-    queue.push({ task, resolve, reject });
+    queue.push({ task, resolve, reject, job });
+    refreshQueuePositions();
     pump();
   });
 }
@@ -35,7 +42,14 @@ function enqueue(task) {
 async function pump() {
   if (running >= config.imageConcurrency || queue.length === 0) return;
   running++;
-  const { task, resolve, reject } = queue.shift();
+  const { task, resolve, reject, job } = queue.shift();
+  if (job) {
+    job.queuePosition = null;
+    job.phase = 'prepare';
+    job.progress = 12;
+    job.updatedAt = Date.now();
+  }
+  refreshQueuePositions();
   try {
     // 控制最小间隔，避免触发 IPM 限流
     const wait = lastStartAt + config.imageMinIntervalMs - Date.now();
@@ -63,13 +77,16 @@ export function createJob({ analysisId, imageDataUrl, hairstyleName, hairstylePr
     model: null,
     note: null,
     error: null,
+    phase: 'queued',
+    progress: 0,
+    queuePosition: null,
     createdAt: Date.now(),
     updatedAt: Date.now(),
   };
   jobs.set(id, job);
 
   // 异步执行，不阻塞接口返回
-  enqueue(() => runJob(job, imageDataUrl)).catch(() => {});
+  enqueue(() => runJob(job, imageDataUrl), job).catch(() => {});
   return job;
 }
 
@@ -79,6 +96,8 @@ export function getJob(id) {
 
 async function runJob(job, imageDataUrl) {
   job.status = 'running';
+  job.phase = 'prepare';
+  job.progress = 15;
   job.updatedAt = Date.now();
   const filePath = join(UPLOAD_DIR, `${job.id}.jpg`);
 
@@ -87,15 +106,24 @@ async function runJob(job, imageDataUrl) {
     (m, i, arr) => m && arr.indexOf(m) === i,
   );
   let lastError;
-  for (const model of editCandidates) {
+  for (let index = 0; index < editCandidates.length; index += 1) {
+    const model = editCandidates[index];
     try {
+      job.phase = index === 0 ? 'request' : 'retry';
+      job.progress = index === 0 ? 35 : 45;
+      job.updatedAt = Date.now();
       const { url } = await generateImage({
         model,
         prompt: buildEditPrompt(job.hairstylePrompt),
         image: imageDataUrl,
       });
+      job.phase = 'download';
+      job.progress = 78;
+      job.updatedAt = Date.now();
       await downloadImage(url, filePath);
       job.status = 'done';
+      job.phase = 'done';
+      job.progress = 100;
       job.model = model;
       job.imageUrl = `/uploads/${job.id}.jpg`;
       job.updatedAt = Date.now();
@@ -105,8 +133,11 @@ async function runJob(job, imageDataUrl) {
     }
   }
 
-  // 2) 全部失败：直接报错（不降级到文生图，避免给出"非本人"的假效果图）
+  // 2) 全部失败：直接报错（不降级到文生图，避免给出"非本人"的假效果图）。
+  // 前端会在收到 failed 后用本地分割掩膜 + 发型图层做合成预览。
   job.status = 'failed';
+  job.phase = 'failed';
+  job.progress = 100;
   job.error = `图像编辑失败：${lastError?.message || '未知错误'}。可稍后重试，或联系管理员检查模型额度与限流。`;
   job.updatedAt = Date.now();
   return job;

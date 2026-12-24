@@ -463,6 +463,9 @@ async function handleApi(req, res, url) {
     return sendJson(res, 202, {
       taskId: job.id,
       status: job.status,
+      phase: job.phase,
+      progress: job.progress,
+      queuePosition: job.queuePosition,
       pollUrl: `/api/generate/${job.id}`,
       pollAfterMs: 2000,
     });
@@ -481,7 +484,9 @@ async function handleApi(req, res, url) {
     return sendJson(res, 200, {
       taskId: job.id,
       status: job.status,
-      progress: job.status === 'done' ? 100 : job.status === 'failed' ? 100 : job.status === 'running' ? 60 : 0,
+      phase: job.phase || job.status,
+      progress: Number.isFinite(job.progress) ? job.progress : job.status === 'done' ? 100 : 0,
+      queuePosition: job.status === 'queued' ? job.queuePosition ?? null : null,
       imageUrl: job.imageUrl,
       model: job.model,
       note: job.note,
