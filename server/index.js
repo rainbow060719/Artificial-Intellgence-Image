@@ -339,6 +339,10 @@ function normalizeAnalyzePayload(body) {
   }
   if (image !== undefined && image !== null && image !== '') assertImageDataUrl(image);
 
+  // 性别偏好：male / female，其余值一律视为未指定
+  const genderRaw = typeof body.gender === 'string' ? body.gender.trim().toLowerCase() : '';
+  const gender = genderRaw === 'male' || genderRaw === 'female' ? genderRaw : '';
+
   return {
     metrics,
     shape: {
@@ -353,6 +357,7 @@ function normalizeAnalyzePayload(body) {
     },
     score: { ...score, total: Math.round(total), level: score.level || '—' },
     image: image || null,
+    gender,
   };
 }
 
@@ -406,6 +411,7 @@ async function handleApi(req, res, url) {
       shape: payload.shape,
       score: payload.score,
       imageDataUrl: payload.image,
+      gender: payload.gender,
     });
     const analysisId = randomUUID();
     saveAnalysis({

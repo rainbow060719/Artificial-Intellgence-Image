@@ -398,6 +398,55 @@ a:focus:not(:focus-visible) { outline: none; }
   margin-top: 34px;
 }
 
+.gender-pick {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 18px;
+}
+
+.gender-label {
+  font-family: var(--mono);
+  font-size: 9px;
+  letter-spacing: 0.14em;
+  color: var(--muted);
+}
+
+.gender-options {
+  display: inline-flex;
+  border: 1px solid var(--line-strong);
+}
+
+.gender-option {
+  padding: 7px 18px;
+  border: 0;
+  border-right: 1px solid var(--line);
+  background: transparent;
+  font-family: var(--sans);
+  font-size: 12px;
+  letter-spacing: 0.06em;
+  color: var(--ink-soft);
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.gender-option:last-child { border-right: 0; }
+
+.gender-option:hover { background: rgba(27, 24, 20, 0.05); }
+
+.gender-option.is-active {
+  background: var(--ink);
+  color: var(--paper);
+}
+
+.gender-hint {
+  font-family: var(--mono);
+  font-size: 9px;
+  letter-spacing: 0.03em;
+  color: var(--muted);
+}
+
 .hero-notes {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -2030,6 +2079,9 @@ a:focus:not(:focus-visible) { outline: none; }
   .hero-lede { font-size: 14px; }
   .hero-actions { align-items: stretch; flex-direction: column; }
   .hero-actions .btn { width: 100%; }
+  .gender-pick { gap: 10px; }
+  .gender-options { flex: 1; }
+  .gender-option { flex: 1; padding: 8px 0; text-align: center; }
   .hero-notes { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
   .hero-notes li { display: block; padding-top: 8px; }
   .hero-notes span { display: block; font-size: 8px; }

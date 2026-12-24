@@ -2,6 +2,7 @@
   {
     "id": "side-part-textured",
     "name": "侧分纹理短发",
+    "gender": "male",
     "suit": ["round", "square", "oval"],
     "avoid": ["long"],
     "desc": "顶部蓬松、两侧修短，露出部分额头，纵向拉长脸部线条",
@@ -11,6 +12,7 @@
   {
     "id": "textured-perm-short",
     "name": "纹理烫短发",
+    "gender": "male",
     "suit": ["round", "square", "heart"],
     "avoid": ["diamond"],
     "desc": "3-5cm 长度的蓬松纹理，弱化脸部横向宽度，转移下颌角焦点",
@@ -20,6 +22,7 @@
   {
     "id": "long-layered-side",
     "name": "侧分层次中长发",
+    "gender": "female",
     "suit": ["square", "diamond", "heart"],
     "avoid": ["round"],
     "desc": "侧分刘海平衡额头宽度，层次剪裁柔化下颌与下巴线条",
@@ -29,6 +32,7 @@
   {
     "id": "air-bangs-medium",
     "name": "空气刘海 medium 长",
+    "gender": "female",
     "suit": ["long", "oval", "diamond"],
     "avoid": ["round"],
     "desc": "轻薄空气刘海缩短中庭视觉长度，横向增加脸部宽度",
@@ -38,6 +42,7 @@
   {
     "id": "curtain-bangs",
     "name": "八字刘海短发",
+    "gender": "female",
     "suit": ["square", "round", "heart", "diamond"],
     "avoid": ["long"],
     "desc": "中分八字刘海修饰颧骨与下颌角，让脸型轮廓更柔和",
@@ -47,6 +52,7 @@
   {
     "id": "slick-back",
     "name": "微卷背头",
+    "gender": "male",
     "suit": ["oval", "square", "diamond"],
     "avoid": ["round", "long"],
     "desc": "把头发整体向后梳，露出完整额头与轮廓，凸显五官立体感",
@@ -56,6 +62,7 @@
   {
     "id": "bob",
     "name": "内扣波波头",
+    "gender": "female",
     "suit": ["long", "oval", "heart"],
     "avoid": ["round", "square"],
     "desc": "发尾内扣在视觉上增加横向宽度，平衡偏长的脸型",
@@ -65,6 +72,7 @@
   {
     "id": "long-wave",
     "name": "长微卷发",
+    "gender": "female",
     "suit": ["oval", "square", "heart", "diamond"],
     "avoid": ["long"],
     "desc": "长卷发在两侧形成纵向延伸，柔化下颌角与颧骨",
@@ -74,6 +82,7 @@
   {
     "id": "short-pixie",
     "name": "精灵短发",
+    "gender": "female",
     "suit": ["oval", "heart", "diamond"],
     "avoid": ["round", "square"],
     "desc": "极短发型凸显五官与脸型轮廓，适合线条本身协调的脸",
@@ -83,10 +92,51 @@
   {
     "id": "high-volume-top",
     "name": "高颅顶蓬松短发",
+    "gender": "unisex",
     "suit": ["round", "long", "oval"],
     "avoid": ["heart"],
     "desc": "拉高颅顶比例，在视觉上纵向延长脸部，改善头脸比",
     "styling": "吹风时把发根吹起，使用蓬松粉或干发喷雾",
     "prompt": "高颅顶蓬松短发，发根立起，顶部高度明显，两侧干净"
+  },
+  {
+    "id": "side-part-classic",
+    "name": "男士三七分短发",
+    "gender": "male",
+    "suit": ["long", "diamond", "oval"],
+    "avoid": [],
+    "desc": "经典三七分线露出额头，顶部向一侧梳理，纵向拉伸脸部比例",
+    "styling": "吹干后用发油沿分线向后侧梳，保持两侧服帖，每 4 周修边",
+    "prompt": "男士三七分短发，头发斜向一侧梳理，顶部自然蓬松，两侧剪短，露出部分额头"
+  },
+  {
+    "id": "textured-fringe",
+    "name": "碎盖刘海短发",
+    "gender": "male",
+    "suit": ["heart", "diamond", "long"],
+    "avoid": ["round"],
+    "desc": "额前轻薄碎发自然下垂，柔化额头与颧骨线条，两侧渐层收紧",
+    "styling": "洗后自然晾干，用少量发蜡捏出碎发束感，避免梳得过于整齐",
+    "prompt": "碎盖刘海短发，额前轻薄碎发自然下垂，两侧渐层剪短，顶部蓬松"
+  },
+  {
+    "id": "french-bangs-lob",
+    "name": "法式刘海锁骨发",
+    "gender": "female",
+    "suit": ["round", "square", "oval"],
+    "avoid": [],
+    "desc": "法式刘海柔化脸部棱角，锁骨长度增加纵向线条，修饰两颊",
+    "styling": "刘海用卷筒吹出松散弧度，发尾用卷棒做外翻，保持慵懒感",
+    "prompt": "法式刘海锁骨发，长度到锁骨，刘海轻薄带弧度，发尾自然微卷"
+  },
+  {
+    "id": "side-part-long-female",
+    "name": "女士斜分长直发",
+    "gender": "female",
+    "suit": ["round", "square", "long"],
+    "avoid": [],
+    "desc": "斜分拉长脸部纵向线条，两侧长发贴合修饰颧骨与下颌",
+    "styling": "吹干时顺发流向下拉直，定期修剪发尾保持整齐",
+    "prompt": "女士斜分长直发，头发一侧斜分，长直发自然垂落，两侧贴合修饰脸型"
   }
 ]

@@ -43,6 +43,7 @@ const state = {
   selected: null,
   selectedIndex: -1,
   hairstyles: [],
+  gender: '',
   enhanceModule: null,
   segmentModule: null,
   enhancement: null,
@@ -174,6 +175,17 @@ function bindEvents() {
   $('resetBtn').addEventListener('click', () => resetAll());
   $('modelRetryBtn').addEventListener('click', () => initLandmarker(true));
   $('cameraOpenBtn').addEventListener('click', openCamera);
+
+  document.querySelectorAll('#genderOptions .gender-option').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('#genderOptions .gender-option').forEach((b) => {
+        const active = b === btn;
+        b.classList.toggle('is-active', active);
+        b.setAttribute('aria-checked', String(active));
+      });
+      state.gender = btn.dataset.gender || '';
+    });
+  });
 
   document.querySelectorAll('.view-tab').forEach((tab) => {
     tab.addEventListener('click', () => {
@@ -842,6 +854,7 @@ async function requestRecommendation(session) {
       shape: state.analysis.shape,
       score: state.analysis.score,
       image: state.imageDataUrl,
+      gender: state.gender,
     });
 
     if (session !== state.session) return;

@@ -62,6 +62,16 @@
           <input type="file" id="fileInput" accept="image/jpeg,image/png,image/webp" hidden />
         </div>
 
+        <div class="gender-pick" role="radiogroup" aria-labelledby="genderLabel">
+          <span class="gender-label" id="genderLabel">发型偏好</span>
+          <div class="gender-options" id="genderOptions">
+            <button type="button" class="gender-option is-active" data-gender="" role="radio" aria-checked="true">不指定</button>
+            <button type="button" class="gender-option" data-gender="male" role="radio" aria-checked="false">男</button>
+            <button type="button" class="gender-option" data-gender="female" role="radio" aria-checked="false">女</button>
+          </div>
+          <span class="gender-hint">不指定时按照片判断</span>
+        </div>
+
         <p class="microcopy">JPG / PNG / WebP · 不超过 10MB · 建议正脸、光线均匀 · 上传前请确认你拥有这张照片的使用权</p>
 
         <div class="alert hidden" id="uploadAlert" role="alert"></div>
