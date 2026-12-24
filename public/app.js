@@ -916,6 +916,34 @@ async function prepareEnhancement(canvas) {
   const width = canvas.width;
   const height = canvas.height;
 
+  // 组员模块 public/enhance.js 是 IIFE，挂 window.FaceEnhance，不是 ES module。
+  // dynamic import 只负责执行脚本并让它挂上全局；真正调用走全局 API。
+  if (!globalThis.FaceEnhance && !state.enhanceModule) {
+    state.enhanceModule = await importIfPresent('/enhance.js');
+  }
+  const faceEnhance = globalThis.FaceEnhance;
+  if (faceEnhance && typeof faceEnhance.enhance === 'function'
+    && typeof faceEnhance.fromImage === 'function'
+    && typeof faceEnhance.toCanvas === 'function') {
+    try {
+      const surface = faceEnhance.fromImage(canvas);
+      const result = faceEnhance.enhance(surface, { preset: 'auto', align: false });
+      const enhanced = faceEnhance.toCanvas(result.surface);
+      return {
+        canvas: enhanced,
+        steps: (result.steps || []).map((step) => ({
+          label: step.label || step.id || '增强算子',
+          value: step.note || (Number.isFinite(step.ms) && step.ms > 0 ? `${Math.round(step.ms)}ms` : ''),
+          reason: step.note || '',
+        })),
+        source: 'module',
+        meta: result.stats || null,
+      };
+    } catch (error) {
+      console.warn('[FaceFit] enhance.js 调用失败，使用浏览器预览。', error);
+    }
+  }
+
   const moduleFunction = state.enhanceModule?.enhanceCanvas
     || state.enhanceModule?.enhanceImage
     || state.enhanceModule?.default;
