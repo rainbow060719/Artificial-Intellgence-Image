@@ -36,6 +36,7 @@ const state = {
   sourceCanvas: null,
   originalCanvas: null,
   imageDataUrl: '',
+  genImageDataUrl: '',
   landmarks: null,
   analysis: null,
   analysisId: null,
@@ -401,6 +402,9 @@ async function handleFile(file) {
     state.originalCanvas = originalCanvas;
     state.sourceCanvas = originalCanvas;
     state.imageDataUrl = originalCanvas.toDataURL('image/jpeg', 0.9);
+    // 生成效果图用全构图原图：对齐图是 512×640 的脸部裁剪，
+    // 交给图像编辑模型会丢失头发与肩部上下文，出图构图也跟着变差。
+    state.genImageDataUrl = state.imageDataUrl;
     showStage();
     updateDetectInfo('正在增强与检测人脸…');
     setBusyState(true);
@@ -533,6 +537,7 @@ function resetAll() {
   state.sourceCanvas = null;
   state.originalCanvas = null;
   state.imageDataUrl = '';
+  state.genImageDataUrl = '';
   state.landmarks = null;
   state.analysis = null;
   state.analysisId = null;
@@ -1360,7 +1365,8 @@ function updateDetectInfo(text) {
    ========================================================= */
 
 async function startGenerate(rec) {
-  if (!state.imageDataUrl || !state.analysis) {
+  const genImage = state.genImageDataUrl || state.imageDataUrl;
+  if (!genImage || !state.analysis) {
     showUploadAlert('还没有可用的照片，先上传一张。');
     return;
   }
@@ -1368,7 +1374,7 @@ async function startGenerate(rec) {
   state.selected = rec;
   state.gen.payload = {
     analysisId: state.analysisId,
-    image: state.imageDataUrl,
+    image: genImage,
     hairstyleName: rec.name,
     hairstylePrompt: rec.prompt || rec.name,
     shapeName: state.analysis.shape.name,
@@ -1381,7 +1387,7 @@ async function startGenerate(rec) {
   resetGenerationUI();
 
   $('genStage').classList.add('has-photo');
-  $('genBackdrop').src = state.imageDataUrl;
+  $('genBackdrop').src = genImage;
   setHidden('genPlaceholder', true);
   setHidden('genProcessing', false);
   setHidden('genError', true);
@@ -1736,7 +1742,7 @@ function finishGeneration(data) {
   setHidden('resultCompare', false);
   setHidden('genResultActions', false);
 
-  $('genOriginalImage').src = state.imageDataUrl;
+  $('genOriginalImage').src = state.genImageDataUrl || state.imageDataUrl;
   $('genImage').src = data.imageUrl;
   $('downloadLink').href = data.imageUrl;
   $('downloadLink').download = `facefit-${state.selected?.name || 'look'}.jpg`;

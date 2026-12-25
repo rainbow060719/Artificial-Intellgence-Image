@@ -69,7 +69,8 @@ export function buildVisionUserPrompt() {
 export function buildEditPrompt(hairstylePrompt) {
   return (
     `保持照片中人物的面部特征、五官、身份、表情、姿态、服装和背景完全不变，` +
-    `只改变发型：${hairstylePrompt}。写实摄影风格，光线与原图一致，发丝细节自然，不要改变脸型，不要添加文字或水印。`
+    `保持原图的构图与取景，只改变发型：${hairstylePrompt}。` +
+    `写实摄影风格，光线与原图一致，发丝细节自然，不要改变脸型，不要添加文字或水印。`
   );
 }
 
