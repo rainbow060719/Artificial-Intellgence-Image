@@ -17,8 +17,14 @@ npm start                 # 或 node server/index.js
 人脸关键点模型与 MediaPipe 运行时已经放在 `public/` 下，**不需要联网下载**，也不需要 `npm install`。
 
 ```bash
-npm test                  # 脸型算法自测（不需要网络与 Key）
+npm test                  # 脸型算法 + 后端接口测试（不需要网络与 Key）
+npm run check:hairstyles  # 发型库校验：字段完整、每类脸型×性别覆盖 ≥3 款
+npm run test:ui           # 前端 UI 全流程测试（需 npx playwright 与 Edge）
 ```
+
+发型库 `data/hairstyles.json` 共 30 款（男 12 / 女 14 / 中性 4），每款含 `suit`/`avoid` 脸型匹配与图像生成 `prompt`；`tools/check_hairstyles.mjs` 保证每类脸型 × 每个性别至少有 3 款可推荐。
+
+UI 测试说明：`tests/ui/` 由 `run-all.cjs` 起临时服务（隔离数据目录）后依次跑全流程 / 性别选择器 / 真实进度 / 历史弹窗四个用例；Playwright 优先用项目依赖，找不到时自动复用 `npx playwright` 的缓存，无需往 `package.json` 加依赖。
 
 ## 技术路线
 

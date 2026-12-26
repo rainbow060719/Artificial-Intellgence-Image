@@ -6,7 +6,9 @@
   "private": true,
   "scripts": {
     "start": "node server/index.js",
-    "test": "node tests/faceShape.test.mjs"
+    "test": "node tests/faceShape.test.mjs && node tests/api.test.mjs",
+    "test:ui": "node tests/ui/run-all.cjs",
+    "check:hairstyles": "node tools/check_hairstyles.mjs"
   },
   "engines": {
     "node": ">=22.5.0"
