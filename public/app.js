@@ -410,7 +410,14 @@ async function handleFile(file) {
     setBusyState(true);
 
     // 先增强并对齐，再用增强图做关键点检测、分析和生成；对齐失败时自动退回原图。
-    const enhancement = await prepareEnhancement(originalCanvas, { align: true });
+    // 用 MediaPipe 的 478 点先算一次五点在原图上的位置，喂给增强模块做对齐，
+    // 避免 enhance.js 内置低分辨率检测器把 roll 估反、把好照片转歪。
+    const seedResult = state.landmarker.detect(originalCanvas);
+    const seedFaces = seedResult.faceLandmarks || [];
+    const enhancement = await prepareEnhancement(originalCanvas, {
+      align: true,
+      mediaPipeLandmarks: seedFaces[0] || null,
+    });
     if (session !== state.session) return;
 
     let workingCanvas = originalCanvas;
@@ -1004,9 +1011,14 @@ async function prepareEnhancement(canvas, options = {}) {
     && typeof faceEnhance.toCanvas === 'function') {
     try {
       const surface = faceEnhance.fromImage(canvas);
+      const fivePoint = options.landmarks
+        || (options.mediaPipeLandmarks && typeof faceEnhance.landmarksFromMediaPipe === 'function'
+          ? faceEnhance.landmarksFromMediaPipe(options.mediaPipeLandmarks, width, height)
+          : null);
       const result = faceEnhance.enhance(surface, {
         preset: 'auto',
         align: options.align !== false,
+        landmarks: fivePoint,
       });
       const enhanced = faceEnhance.toCanvas(result.surface);
       return {

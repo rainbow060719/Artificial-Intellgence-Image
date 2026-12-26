@@ -33,6 +33,8 @@ const RECS = [
   await page.waitForSelector('#scoreSection:not([hidden])', { timeout: 20000 });
   const scoreText = await page.locator('#scoreSection').innerText();
   assert(/分/.test(scoreText), `评分区应显示分数，实际：${scoreText.slice(0, 80)}`);
+  const enhanceSteps = await page.locator('#enhanceSteps').innerText();
+  assert(enhanceSteps.includes('来源 landmarks'), `增强对齐应使用 MediaPipe 关键点，实际步骤：${enhanceSteps}`);
   console.log('✓ 上传后评分区渲染：', scoreText.split('\n').filter(Boolean).slice(0, 4).join(' | '));
 
   await page.locator('.view-tab[data-view="compare"]').click();
