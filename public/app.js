@@ -490,7 +490,9 @@ function toCanvas(image) {
   canvas.width = width;
   canvas.height = height;
   const context = canvas.getContext('2d');
-  context.fillStyle = '#fffdf8';
+  // 照片画布用纯白垫底：透明 PNG/WebP 的透明区若填品牌暖白（#fffdf8），
+  // 看起来就是“白底发黄”，还会被 toDataURL 烤进送给图像模型的 JPEG。
+  context.fillStyle = '#ffffff';
   context.fillRect(0, 0, width, height);
   context.drawImage(image, 0, 0, width, height);
   return canvas;
