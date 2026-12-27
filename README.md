@@ -2,6 +2,10 @@
 
 电脑端优先的脸型分析与试发型工具。支持选图、拖放、粘贴和摄像头拍照。浏览器提取 478 个关键点，分析比例，推荐发型并比较前后效果。
 
+| 首页 | 脸型分析 |
+|---|---|
+| ![FaceFit 首页](docs/images/screenshot-home.png) | ![脸型分析](docs/images/screenshot-analysis.png) |
+
 ## 快速开始
 
 在 `facefit` 目录中用 Node.js 22.5 或以上版本运行，无需安装运行时依赖。
