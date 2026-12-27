@@ -19,10 +19,20 @@ function loadDotEnv() {
 }
 loadDotEnv();
 
-export const config = {
-  port: Number(process.env.PORT || 5173),
+function integer(name, fallback, min, max) {
+  const raw = process.env[name]?.trim();
+  if (!raw) return fallback;
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value) || value < min || value > max) {
+    throw new Error(`${name} 必须为 ${min} 到 ${max} 之间的整数`);
+  }
+  return value;
+}
 
-  // 访问口令：设置后，调用分析/生成接口必须携带 X-Access-Code 请求头。
+export const config = {
+  port: integer('PORT', 5173, 0, 65535),
+
+  // 访问口令：分析、生成、历史和效果图均需 X-Access-Code。
   // 线上公开部署时强烈建议设置，避免别人用你的链接刷掉 API 额度。
   accessCode: process.env.ACCESS_CODE || '',
 
@@ -43,12 +53,12 @@ export const config = {
   fallbackImageModel: process.env.SF_FALLBACK_IMAGE_MODEL || '',
 
   // 限流与超时
-  requestTimeoutMs: Number(process.env.REQUEST_TIMEOUT_MS || 120000),
-  imageTimeoutMs: Number(process.env.IMAGE_TIMEOUT_MS || 240000),
-  maxRetry: Number(process.env.MAX_RETRY || 2),
-  // 图像生成并发（官方限流 IPM=2，这里留足余量）
-  imageConcurrency: Number(process.env.IMAGE_CONCURRENCY || 1),
-  imageMinIntervalMs: Number(process.env.IMAGE_MIN_INTERVAL_MS || 3000),
+  requestTimeoutMs: integer('REQUEST_TIMEOUT_MS', 120000, 1, 3600000),
+  imageTimeoutMs: integer('IMAGE_TIMEOUT_MS', 240000, 1, 3600000),
+  maxRetry: integer('MAX_RETRY', 2, 0, 8),
+  imageConcurrency: integer('IMAGE_CONCURRENCY', 1, 1, 16),
+  imageMinIntervalMs: integer('IMAGE_MIN_INTERVAL_MS', 3000, 0, 3600000),
+  imageQueueLimit: integer('IMAGE_QUEUE_LIMIT', 8, 1, 100),
 };
 
 export function assertApiKey() {

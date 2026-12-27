@@ -1,144 +1,110 @@
-/**
- * 换发型效果图生成服务。
- *
- * 只使用图像编辑模型（Qwen-Image-Edit）：输入用户照片 + 提示词，保留本人脸只换发型。
- * 主模型与备用模型都失败时直接报错，不再降级到文生图（文生图画不出本人脸，
- * 拿一张陌生人的图当"效果图"会误导用户）。
- *
- * 官方限流：图像生成 IPM=2、IPD=400，所以这里做了串行队列 + 最小间隔，
- * 避免前端连续点击直接触发 429。
- */
+/** 单进程生成队列。照片只保留到任务结束，状态变化主动落库。 */
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { mkdir } from 'node:fs/promises';
 import { config, ROOT } from '../config.js';
-import { generateImage, downloadImage } from './siliconflow.js';
+import { getGeneration, saveGeneration } from './store.js';
+import { generateImage, downloadImage, ApiError } from './siliconflow.js';
 import { buildEditPrompt } from './prompts.js';
 
-export const UPLOAD_DIR = join(ROOT, 'uploads');
+export const UPLOAD_DIR = process.env.FACE_FIT_UPLOAD_DIR || join(ROOT, 'uploads');
 await mkdir(UPLOAD_DIR, { recursive: true });
 
-// 内存任务表（进程重启后历史记录仍可从数据库查）
-const jobs = new Map();
-// 串行队列
+const active = new Map();
 const queue = [];
 let running = 0;
 let lastStartAt = 0;
+let wakeTimer;
 
-function refreshQueuePositions() {
-  queue.forEach((entry, index) => {
-    if (entry.job) entry.job.queuePosition = index + 1;
-  });
-}
-
-function enqueue(task, job = null) {
-  return new Promise((resolve, reject) => {
-    queue.push({ task, resolve, reject, job });
-    refreshQueuePositions();
-    pump();
-  });
-}
-
-async function pump() {
-  if (running >= config.imageConcurrency || queue.length === 0) return;
-  running++;
-  const { task, resolve, reject, job } = queue.shift();
-  if (job) {
-    job.queuePosition = null;
-    job.phase = 'prepare';
-    job.progress = 12;
-    job.updatedAt = Date.now();
+export function createJob({ analysisId, imageDataUrl, hairstyleName, hairstylePrompt }) {
+  if (queue.length >= config.imageQueueLimit) {
+    throw Object.assign(new Error('生成队列已满，请稍后再试。'), { statusCode: 429, apiCode: 'QUEUE_FULL' });
   }
-  refreshQueuePositions();
-  try {
-    // 控制最小间隔，避免触发 IPM 限流
-    const wait = lastStartAt + config.imageMinIntervalMs - Date.now();
-    if (wait > 0) await new Promise((r) => setTimeout(r, wait));
-    lastStartAt = Date.now();
-    resolve(await task());
-  } catch (e) {
-    reject(e);
-  } finally {
-    running--;
-    pump();
-  }
-}
-
-export function createJob({ analysisId, imageDataUrl, hairstyleName, hairstylePrompt, shapeName }) {
-  const id = randomUUID();
   const job = {
-    id,
+    id: randomUUID(),
     analysisId: analysisId || null,
-    status: 'queued', // queued | running | done | failed
     hairstyleName,
     hairstylePrompt,
-    shapeName: shapeName || '',
+    status: 'queued',
     imageUrl: null,
     model: null,
     note: null,
     error: null,
     phase: 'queued',
     progress: 0,
-    queuePosition: null,
+    queuePosition: queue.length + 1,
     createdAt: Date.now(),
     updatedAt: Date.now(),
   };
-  jobs.set(id, job);
-
-  // 异步执行，不阻塞接口返回
-  enqueue(() => runJob(job, imageDataUrl), job).catch(() => {});
+  saveGeneration(job);
+  active.set(job.id, job);
+  queue.push({ job, imageDataUrl });
+  pump();
   return job;
 }
 
 export function getJob(id) {
-  return jobs.get(id) || null;
+  if (active.has(id)) return active.get(id);
+  const stored = getGeneration(id);
+  if (!stored) return null;
+  return { ...stored, phase: stored.status, progress: 100 };
 }
 
-async function runJob(job, imageDataUrl) {
-  job.status = 'running';
-  job.phase = 'prepare';
-  job.progress = 15;
-  job.updatedAt = Date.now();
-  const filePath = join(UPLOAD_DIR, `${job.id}.jpg`);
+// 只有一个唤醒定时器。等待最小间隔的任务仍在队列中，不占并发名额。
+function pump() {
+  if (wakeTimer || !queue.length || running >= config.imageConcurrency) return;
+  const wait = lastStartAt + config.imageMinIntervalMs - Date.now();
+  if (wait > 0) {
+    wakeTimer = setTimeout(() => {
+      wakeTimer = null;
+      pump();
+    }, wait);
+    return;
+  }
+  const entry = queue.shift();
+  queue.forEach(({ job }, i) => { job.queuePosition = i + 1; });
+  lastStartAt = Date.now();
+  running++;
+  runJob(entry).finally(() => {
+    running--;
+    pump();
+  });
+  pump();
+}
 
-  // 1) 首选：图像编辑（保留本人脸）
-  const editCandidates = [config.editModel, 'Qwen/Qwen-Image-Edit'].filter(
-    (m, i, arr) => m && arr.indexOf(m) === i,
-  );
-  let lastError;
-  for (let index = 0; index < editCandidates.length; index += 1) {
-    const model = editCandidates[index];
+async function runJob({ job, imageDataUrl }) {
+  Object.assign(job, { status: 'running', queuePosition: null, phase: 'request', progress: 35, updatedAt: Date.now() });
+  try {
+    saveGeneration(job);
+    const prompt = buildEditPrompt(job.hairstylePrompt);
+    let model = config.editModel;
+    let response;
     try {
-      job.phase = index === 0 ? 'request' : 'retry';
-      job.progress = index === 0 ? 35 : 45;
-      job.updatedAt = Date.now();
-      const { url } = await generateImage({
-        model,
-        prompt: buildEditPrompt(job.hairstylePrompt),
-        image: imageDataUrl,
-      });
-      job.phase = 'download';
-      job.progress = 78;
-      job.updatedAt = Date.now();
-      await downloadImage(url, filePath);
-      job.status = 'done';
-      job.phase = 'done';
-      job.progress = 100;
-      job.model = model;
-      job.imageUrl = `/uploads/${job.id}.jpg`;
-      job.updatedAt = Date.now();
-      return job;
-    } catch (e) {
-      lastError = e;
+      response = await generateImage({ model, prompt, image: imageDataUrl });
+    } catch (error) {
+      // 只在主模型明确不可用时切换，超时或下载失败不重复提交付费请求。
+      if (![400, 404, 422].includes(error.statusCode) || !config.fallbackImageModel || config.fallbackImageModel === model) throw error;
+      model = config.fallbackImageModel;
+      Object.assign(job, { phase: 'retry', progress: 45, updatedAt: Date.now() });
+      response = await generateImage({ model, prompt, image: imageDataUrl });
+    }
+    Object.assign(job, { phase: 'download', progress: 78, updatedAt: Date.now() });
+    const ext = await downloadImage(response.url, join(UPLOAD_DIR, job.id));
+    Object.assign(job, { status: 'done', model, imageUrl: `/uploads/${job.id}.${ext}` });
+  } catch (error) {
+    job.status = 'failed';
+    const message = error instanceof ApiError ? error.message
+      : error.name === 'TimeoutError' ? '下载超时' : '请检查服务配置或稍后重试';
+    job.error = `图像编辑失败，${message}。`;
+  } finally {
+    Object.assign(job, { phase: job.status, progress: 100, updatedAt: Date.now() });
+    try {
+      saveGeneration(job);
+      active.delete(job.id);
+    } catch (error) {
+      console.error('[generation] 保存结果失败', job.id, error.message);
+      // 存储临时不可用时仍允许查询完成状态，但不永久保留在内存。
+      setTimeout(() => active.delete(job.id), 600_000).unref();
     }
   }
-
-  // 2) 全部失败：直接报错（不降级到文生图，避免给出"非本人"的假效果图）。
-  // 前端会在收到 failed 后用本地分割掩膜 + 发型图层做合成预览。
-  job.status = 'failed';
-  job.phase = 'failed';
-  job.progress = 100;
-  job.error = `图像编辑失败：${lastError?.message || '未知错误'}。可稍后重试，或联系管理员检查模型额度与限流。`;
-  job.updatedAt = Date.now();
-  return job;
 }

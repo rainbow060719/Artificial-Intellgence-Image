@@ -1,30 +1,34 @@
 # FaceFit · 脸型分析 + 发型推荐 + 换发型效果图
 
-课程设计 MVP 版本。前端在浏览器里做脸型几何分析，后端调用硅基流动大模型做推荐与效果图生成。
+电脑端优先的脸型分析与试发型工具。支持选图、拖放、粘贴和摄像头拍照。浏览器提取 478 个关键点，分析比例，推荐发型并比较前后效果。
 
 ## 快速开始
 
-```bash
-# 1. 需要 Node.js >= 22.5（用到内置 node:sqlite；版本更低会自动降级为 JSON 存储）
-# 2. 配置 API Key
-cp .env.example .env      # Windows: copy .env.example .env
-#    编辑 .env，填入 SF_API_KEY；线上部署时同时填 ACCESS_CODE
+在 `facefit` 目录中用 Node.js 22.5 或以上版本运行，无需安装运行时依赖。
 
-npm start                 # 或 node server/index.js
-# 打开 http://localhost:5173
+```powershell
+npm start
 ```
 
-人脸关键点模型与 MediaPipe 运行时已经放在 `public/` 下，**不需要联网下载**，也不需要 `npm install`。
+打开 [FaceFit](http://localhost:5173)。可按 `Ctrl+V` 粘贴照片，用方向键切换发型偏好、照片视图和历史分类。修改偏好后点击“更新发型推荐”，无需重新选图。
 
-```bash
-npm test                  # 脸型算法 + 后端接口测试（不需要网络与 Key）
-npm run check:hairstyles  # 发型库校验：字段完整、每类脸型×性别覆盖 ≥3 款
-npm run test:ui           # 前端 UI 全流程测试（需 npx playwright 与 Edge）
+- **照片仅在本机处理**。不配置密钥时自动使用此模式。浏览器只提交测量数据、评分和偏好，服务保存分析与发型库推荐。预览由本机叠加发型轮廓，可能露出原来的头发，下载后由用户自行保存。
+- **AI 推荐与试发型**。首次使用时可将 `.env.example` 复制为 `.env`，填写 `SF_API_KEY` 后重启服务。已有 `.env` 时直接编辑。配置后默认开启 AI 模式，可在选图前勾选“照片仅在本机处理”。AI 推荐会向本服务及硅基流动发送增强后的照片，试发型时发送保留完整构图的缩放原图，调用可能产生费用。
+- **历史与访问口令**。服务保存指标、推荐和 AI 效果图，不将上传原图写入数据库。历史记录由使用者共享。设置 `ACCESS_CODE` 后，分析、生成、查询任务、历史与效果图都需口令。浏览器在当前标签页保存口令。
+- **模型加载**。人脸关键点模型与 MediaPipe 已随项目提供。首次查看分割掩膜时才尝试下载分割模型。无法下载时使用关键点近似轮廓。
+
+### 测试
+
+```powershell
+npm test
+npm run check:hairstyles
+node enhance/tools/test_enhance.mjs
+npm run test:ui
 ```
 
-发型库 `data/hairstyles.json` 共 30 款（男 12 / 女 14 / 中性 4），每款含 `suit`/`avoid` 脸型匹配与图像生成 `prompt`；`tools/check_hairstyles.mjs` 保证每类脸型 × 每个性别至少有 3 款可推荐。
+接口测试使用模拟服务、临时数据库和临时图片目录。UI 测试需 Edge 与 Playwright，可从项目依赖或 npx 缓存加载。用例覆盖识别与重试、偏好、进度、历史、桌面快捷操作及口令取图。
 
-UI 测试说明：`tests/ui/` 由 `run-all.cjs` 起临时服务（隔离数据目录）后依次跑全流程 / 性别选择器 / 真实进度 / 历史弹窗四个用例；Playwright 优先用项目依赖，找不到时自动复用 `npx playwright` 的缓存，无需往 `package.json` 加依赖。
+发型库 `data/hairstyles.json` 含 30 款发型。校验脚本检查字段和不同脸型、偏好下的推荐覆盖。
 
 ## 技术路线
 
@@ -36,14 +40,17 @@ UI 测试说明：`tests/ui/` 由 `run-all.cjs` 起临时服务（隔离数据�
 | 脸型描述 + 发型推荐 | 多模态大模型（看照片 + 指标） | `Qwen/Qwen3-VL-32B-Instruct` | ≈¥0.01/次 |
 | 换发型效果图 | 图像编辑 | `Qwen/Qwen-Image-Edit-2509` | ¥0.30/张 |
 
-> 效果图不设兜底：文生图模型画不出本人脸，拿陌生人的图当"效果图"会误导用户，所以生成失败直接报错。
+> AI 生成失败时显示原因并提供本地轮廓预览。前端会标注合成方式。已提交的生成任务可关闭页面后从历史查看，超时后请先检查记录再决定是否重试。
 
 ## 目录结构
 
 ```
 facefit/
 ├── public/                  前端（原生 ES Module，无构建步骤）
-│   ├── index.html  styles.css  app.js
+│   ├── index.html  styles.css  app.js  dom.js
+│   ├── api.js  history.js
+│   ├── processing.js  enhance-worker.js  enhance.js
+│   ├── segment.js  hair-preview.js  portrait.svg
 │   ├── vendor/mediapipe/     本地化的 MediaPipe 运行时
 │   └── models/face_landmarker.task
 ├── shared/faceShape.js       ★ 脸型指标 / 分类 / 评分（前后端共用）
@@ -54,7 +61,8 @@ facefit/
 │       ├── siliconflow.js    API 封装（超时、重试、JSON 解析）
 │       ├── prompts.js        提示词模板
 │       ├── recommend.js      推荐服务（LLM + 规则兜底）
-│       ├── generate.js       效果图生成（串行队列 + 降级）
+│       ├── generate.js       有界任务队列、状态保存和重启处理
+│       ├── images.js         图片大小、签名和类型检查
 │       └── store.js          SQLite 存储
 ├── data/hairstyles.json      发型库
 ├── uploads/                  生成的效果图
@@ -64,10 +72,10 @@ facefit/
 
 ## 主流程
 
-1. 用户上传照片 → 前端缩放到 1024px 以内
-2. MediaPipe 提取关键点 → `analyzeLandmarks()` 算出指标、脸型、协调度评分（逐项可解释）
-3. 前端把指标 POST 到 `/api/analyze` → 后端调用文本大模型输出 JSON 推荐 → 落库
-4. 用户点"就选这款" → `/api/generate` 提交任务 → 前端每 2 秒轮询 → 完成后展示并提供下载
+1. 浏览器检查文件类型、10 MB 上限与 320 像素最小短边，缩放至最长边 1024 像素以内。
+2. 先检测原图，再在 Web Worker 中降采样、对齐和增强。增强前后对比使用同一个变换矩阵。增强失败时仍可分析原图。
+3. 前端展示脸型与协调度，并根据所选模式向 `/api/analyze` 请求推荐。
+4. 选择推荐后，在本机合成轮廓，或提交 `/api/generate`。后端在状态变化时写入数据库，前端按 `pollAfterMs` 更新进度。
 
 ## 接口
 
@@ -75,17 +83,19 @@ facefit/
 |---|---|---|
 | GET | `/api/health` | 健康检查与当前模型配置 |
 | GET | `/api/hairstyles` | 发型库 |
-| POST | `/api/analyze` | 入参 `{metrics, shape, score, image}`，返回描述与推荐 |
+| POST | `/api/analyze` | 入参 `{metrics, shape, score, image, gender, localOnly}`，返回描述与推荐 |
 | POST | `/api/generate` | 入参 `{analysisId, image, hairstyleName, hairstylePrompt, shapeName}`，返回 `taskId` |
 | GET | `/api/generate/:id` | 查询任务：`queued / running / done / failed` |
-| GET | `/api/history` | 最近的分析与生成记录 |
+| GET | `/api/history` | 分页查询分析与生成记录 |
+| GET | `/api/history/:id` | 查询单条详情 |
+| GET | `/uploads/:file` | 取回生成结果，扩展名与实际格式一致 |
 
 ## 数据库表
 
 - `analyses`：一次脸型分析的指标、分类、评分与推荐结果
 - `generations`：一次效果图生成任务的状态、模型、图片路径
 
-用 Node 内置 `node:sqlite`，零依赖，文件在 `data/facefit.db`。
+默认使用 `node:sqlite`，数据库位于 `data/facefit.db`。启动会为旧表补充 `updated_at`。同一数据目录只运行一个服务进程。进程重启后，未完成的任务标为中断，因为队列不保存原图。
 
 ## 线上部署
 
@@ -96,34 +106,13 @@ facefit/
 
 ## 已知限制与待优化
 
-1. **图像生成接口在部分网络环境下无响应**：本机开发环境实测一直超时，线上沙箱正常（约 40 秒出图）。本地生成失败时先排查网络，不要先怀疑代码。
-2. **脸型阈值未经校准**：`PROFILES` 与 `IDEAL` 是经验初值。需收集 50–100 张标注脸型的照片，用 `tools/extract_landmarks.py` 导出指标后重新拟合。
-3. **拍摄角度影响大**：自拍广角畸变、仰头/低头都会让长宽比失真。可考虑加入姿态估计做校正。
-4. **刘海遮挡额头**时，脸长会被高估；已改用额角点（251/21）测额头宽，但仍需样本验证。
-5. **限流**：图像生成 IPM=2、IPD=400，后端已做串行队列与最小间隔；前端显示真实排队位次、任务阶段和进度，失败时可用本地掩膜 + 发型图层兜底预览。
-6. **成本**：一次完整流程约 ¥0.31（推荐 ≈¥0.01 + 校验 ≈¥0.001 + 效果图 ¥0.30）。按 IPD=400 计算，每天最多约 400 张效果图。
-7. **合规**：生成的图片默认带"AI 生成"水印；关闭水印（`X-Enable-Watermark: 0`）后开发者有义务自行添加。照片属于敏感个人信息，报告里要写明处理方式。
+1. **分析精度**。脸型匹配度和协调度是几何参考值。侧脸、遮挡和镜头畸变会影响结果。大角度偏转时应重新拍照。
+2. **生成队列**。`IMAGE_CONCURRENCY` 默认 1，`IMAGE_MIN_INTERVAL_MS` 默认 3000，`IMAGE_QUEUE_LIMIT` 默认允许等待 8 个任务。请按服务商额度调整，队列满时返回 429。
+3. **图像生成**。请求超时或取图失败不会自动再次生图。仅在主模型明确拒绝请求（400、404、422）且配置了备用编辑模型时尝试切换。实际价格与结果取决于模型服务商。
+4. **共享使用**。口令保护整个服务的历史，未做逐用户隔离。请妥善管理数据目录和生成图片。
 
 ## 图像增强与预处理模块（`enhance/` + `public/enhance.js`）
 
-上传照片先过一道增强链再做关键点，能明显压低关键点抖动（20 张真人照实测：平均漂移 0.39% 眼距）。模块零依赖、单文件，纯 `ImageData` 运算，可直接在浏览器里跑。
-
-- 入口：`public/enhance.js`（`window.FaceEnhance`）
-- 演示页：启动后访问 `/enhance/demo.html`，选中照片立即出「原图 vs 增强后」对比
-- 实验与文档：`enhance/README.md`、`enhance/REPORT.md`（20 页报告，含参数选择理由与稳定性实验）、`enhance/docs/算子参数与选择理由.docx`
-- 自测：`node enhance/tools/test_enhance.mjs`（41 项断言，零依赖、不需要浏览器）
-
-接入时先用 MediaPipe 取 5 个关键点，再把 `processPhoto` 的结果交回原流程：
-
-```js
-const r = FaceEnhance.processPhoto({
-  imageData, width, height,
-  landmarks: [leftEye, rightEye, nose, mouthLeft, mouthRight], // MediaPipe 478 点里的 (468,473,1,61,291)
-  align: true,            // true=对齐并统一裁到 512×640；false=只做光度增强、不裁不缩放
-  preset: 'balanced'      // natural | balanced | strong
-});
-// r.aligned: ImageData 512×640（align=true 时）
-// r.degraded: { noAlign, lowRes, lowLight, noisy, blurred, extremePose }
-```
+主程序在 `public/enhance-worker.js` 中调用 `FaceEnhance.enhance`。增强模块使用纯像素运算。启动后可打开 [增强对比演示](http://localhost:5173/enhance/demo.html)。实验过程与参数说明见 `enhance/README.md` 和 `enhance/REPORT.md`。
 
 说明：`public/enhance.js` 是前端集成副本，`enhance/public/enhance.js` 是给 `enhance/tools/` 脚本用的同一份文件（脚本里用相对路径 `../public/enhance.js`），改代码时两份同步。

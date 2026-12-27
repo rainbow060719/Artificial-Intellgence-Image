@@ -3,118 +3,119 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="theme-color" content="#FFFEF2" />
-  <meta name="description" content="FaceFit 面部肖像室：从一张正面照片读出脸型比例，量出适合你的发型，再试穿一次。" />
+  <meta name="theme-color" content="#faf7f0" />
+  <meta name="description" content="用一张正面照分析脸型，获取发型建议，比较试发型前后的效果。" />
   <title>FaceFit · 面部肖像室</title>
-  <script>document.documentElement.classList.add('js');</script>
   <link rel="stylesheet" href="/styles.css" />
-  <script async src="https://cdn.jsdelivr.net/npm/@tencent-ai/workbuddy-analytics@latest/lib/analytics.global.js"></script>
 </head>
 <body>
   <a class="skip-link" href="#uploadSection">跳到上传照片</a>
-  <div class="page-guides" aria-hidden="true"></div>
-
   <header class="masthead">
     <div class="masthead-inner">
       <a class="wordmark" href="/" aria-label="FaceFit 首页">
         <span class="wordmark-main">FaceFit</span>
-        <span class="wordmark-sub">FACE STUDY / 001</span>
+        <span class="wordmark-sub">面部肖像室</span>
       </a>
-
+      <nav class="flow" aria-label="分析进度">
+        <ol class="flow-list">
+          <li><button class="flow-step is-active" data-step="1" aria-controls="uploadSection" aria-current="step"><span>01</span>选照片</button></li>
+          <li><button class="flow-step" data-step="2" aria-controls="scoreSection" disabled><span>02</span>看脸型</button></li>
+          <li><button class="flow-step" data-step="3" aria-controls="recommendSection" disabled><span>03</span>选发型</button></li>
+          <li><button class="flow-step" data-step="4" aria-controls="generateSection" disabled><span>04</span>试效果</button></li>
+        </ol>
+      </nav>
       <div class="masthead-meta">
-        <span class="masthead-note">FACE · HAIR · CUT</span>
-        <button class="link-btn masthead-history" id="historyOpenBtn" type="button">历史</button>
-        <span class="model-pill" id="modelPill" data-state="loading">
+        <span class="model-pill" id="modelPill" data-state="loading" role="status">
           <span class="status-dot" aria-hidden="true"></span>
           <span id="modelStatusText">模型加载中</span>
         </span>
         <button class="link-btn hidden" id="modelRetryBtn" type="button">重试</button>
+        <button class="link-btn masthead-history" id="historyOpenBtn" type="button">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5v5h5M3.4 10a9 9 0 1 1 .9 6M12 7v5l3 2"/></svg>
+          历史记录
+        </button>
       </div>
     </div>
   </header>
 
   <main class="page">
-    <nav class="flow" aria-label="分析进度">
-      <div class="flow-track" aria-hidden="true"><span id="flowFill"></span></div>
-      <ol class="flow-list">
-        <li class="flow-step is-active" data-step="1"><span class="flow-num">01</span><span class="flow-label">上传</span></li>
-        <li class="flow-step" data-step="2"><span class="flow-num">02</span><span class="flow-label">读脸</span></li>
-        <li class="flow-step" data-step="3"><span class="flow-num">03</span><span class="flow-label">选型</span></li>
-        <li class="flow-step" data-step="4"><span class="flow-num">04</span><span class="flow-label">试穿</span></li>
-      </ol>
-    </nav>
-
-    <section class="hero" id="uploadSection" aria-labelledby="heroTitle">
+    <section class="hero" id="uploadSection" aria-label="照片与脸型分析" tabindex="-1">
       <div class="hero-copy">
-        <p class="eyebrow"><span>01</span> A PRIVATE FACE STUDY</p>
-        <h1 id="heroTitle">不是换一张脸，<br /><em>是找到</em>更适合你的<br /><span class="hero-accent">那一款</span>。</h1>
-        <p class="hero-lede">
-          我们先读你的面部比例——额宽、颧宽、下颌与下庭的长度，再把这些数字翻译成发型语言。
-          关键点检测在你的浏览器里完成；提交分析或生成时，照片会上传到本服务，并发送给硅基流动的视觉与图像模型。
-        </p>
-
-        <div class="hero-actions">
-          <button class="btn btn-primary" id="pickPhotoBtn" type="button">
-            <span>选择照片</span>
-            <span class="btn-arrow" aria-hidden="true">↗</span>
-          </button>
-          <button class="btn btn-line" id="cameraOpenBtn" type="button">用摄像头拍</button>
-          <input type="file" id="fileInput" accept="image/jpeg,image/png,image/webp" hidden />
+        <div id="intro">
+          <p class="eyebrow">PORTRAIT STUDIO</p>
+          <h1>从脸型出发，<br />选一款<em>合适的发型</em></h1>
+          <p class="hero-lede">选一张正面照，看看面部比例，比较三款发型。</p>
         </div>
+
+        <section class="report hidden" id="scoreSection" aria-labelledby="scoreHeadline" tabindex="-1">
+          <h2 class="eyebrow" id="scoreHeadline">脸型分析</h2>
+          <div class="score-panel">
+            <div class="shape-summary">
+              <p class="shape-name" id="shapeName" aria-live="polite"></p>
+              <p class="shape-confidence" id="shapeConfidence"></p>
+              <p class="shape-desc" id="shapeDesc"></p>
+            </div>
+            <div class="score-ring" id="scoreRing">
+              <svg viewBox="0 0 140 140" aria-hidden="true">
+                <circle class="ring-track" cx="70" cy="70" r="64"></circle>
+                <circle class="ring-fg" id="ringFg" cx="70" cy="70" r="64"></circle>
+              </svg>
+              <div class="score-ring-copy">
+                <span class="score-number" id="scoreValue"></span>
+                <span class="score-unit">协调度 · 满分 100</span>
+              </div>
+            </div>
+          </div>
+          <div class="metrics-grid" id="metricsGrid"></div>
+          <details class="score-detail" id="scoreDetails">
+            <summary>查看评分依据与相近脸型</summary>
+            <p>分数仅供了解面部比例，拍摄角度和光线会影响结果。</p>
+            <ul class="breakdown" id="breakdown" aria-label="评分构成"></ul>
+            <p class="alt-shapes" id="altShapes"></p>
+          </details>
+        </section>
 
         <div class="gender-pick" role="radiogroup" aria-labelledby="genderLabel">
           <span class="gender-label" id="genderLabel">发型偏好</span>
           <div class="gender-options" id="genderOptions">
-            <button type="button" class="gender-option is-active" data-gender="" role="radio" aria-checked="true">不指定</button>
-            <button type="button" class="gender-option" data-gender="male" role="radio" aria-checked="false">男</button>
-            <button type="button" class="gender-option" data-gender="female" role="radio" aria-checked="false">女</button>
+            <button type="button" class="gender-option is-active" data-gender="" role="radio" aria-checked="true">不限</button>
+            <button type="button" class="gender-option" data-gender="male" role="radio" aria-checked="false">男款</button>
+            <button type="button" class="gender-option" data-gender="female" role="radio" aria-checked="false">女款</button>
           </div>
-          <span class="gender-hint">不指定时按照片判断</span>
         </div>
 
-        <p class="microcopy">JPG / PNG / WebP · 不超过 10MB · 建议正脸、光线均匀 · 上传前请确认你拥有这张照片的使用权</p>
+        <div class="hero-actions">
+          <button class="btn btn-primary" id="pickPhotoBtn" type="button">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V3m-5 5 5-5 5 5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg>
+            选择照片
+          </button>
+          <button class="btn btn-primary hidden" id="showRecommendations" type="button">查看发型推荐 ↓</button>
+          <button class="btn btn-line" id="cameraOpenBtn" type="button">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h3l1.6-3h6.8L17 7h3a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2Z"/><circle cx="12" cy="13" r="4"/></svg>
+            拍照
+          </button>
+          <input type="file" id="fileInput" accept="image/jpeg,image/png,image/webp" hidden />
+        </div>
+        <p class="microcopy" id="fileHint">JPG、PNG 或 WebP，最大 10 MB，短边至少 320 像素</p>
 
+        <div class="privacy">
+          <label><input type="checkbox" id="localOnly" aria-describedby="privacyHint" /> 照片仅在本机处理</label>
+          <p id="privacyHint">选图后自动分析。使用 AI 时，照片会传至本服务和硅基流动。</p>
+        </div>
         <div class="alert hidden" id="uploadAlert" role="alert"></div>
-
-        <ol class="hero-notes">
-          <li><span>01</span><strong>本地关键点检测</strong><small>分析时再上传</small></li>
-          <li><span>02</span><strong>可解释的比例报告</strong><small>先量脸，再推荐</small></li>
-          <li><span>03</span><strong>失败可重试</strong><small>原图始终保留</small></li>
-        </ol>
       </div>
 
       <div class="hero-stage" id="stageShell">
         <div class="stage-empty" id="dropzone" role="button" tabindex="0" aria-label="选择或拖入一张正面照片">
-          <div class="stage-corner stage-corner-tl" aria-hidden="true"></div>
-          <div class="stage-corner stage-corner-tr" aria-hidden="true"></div>
-          <div class="stage-corner stage-corner-bl" aria-hidden="true"></div>
-          <div class="stage-corner stage-corner-br" aria-hidden="true"></div>
-
-          <div class="stage-label stage-label-top">PLATE 001</div>
-          <div class="stage-label stage-label-side">SCAN / 01</div>
-
-          <svg class="empty-figure" viewBox="0 0 320 340" fill="none" aria-hidden="true">
-            <path d="M160 44c-55 0-92 42-92 102 0 70 38 132 92 132s92-62 92-132c0-60-37-102-92-102Z" stroke="currentColor" stroke-width="1.1"/>
-            <path d="M160 44v264M68 146h184M84 92h152M84 230h152" stroke="currentColor" stroke-width="0.8" opacity=".34"/>
-            <path d="M96 120c14-10 30-15 48-16M224 120c-14-10-30-15-48-16M116 206c13 9 28 14 44 14s31-5 44-14" stroke="currentColor" stroke-width="1" opacity=".64"/>
-            <path d="M68 80v-12h12M252 80v-12h-12M68 260v12h12M252 260v12h-12" stroke="currentColor" stroke-width="1"/>
-            <circle class="accent-dot" cx="160" cy="44" r="2.6" fill="currentColor"/>
-            <circle class="accent-dot" cx="68" cy="146" r="2.6" fill="currentColor"/>
-            <circle class="accent-dot" cx="252" cy="146" r="2.6" fill="currentColor"/>
-            <circle class="accent-dot" cx="160" cy="278" r="2.6" fill="currentColor"/>
-            <path d="M286 92v108" stroke="currentColor" stroke-width="0.8" opacity=".38"/>
-            <path d="M282 92h8M282 146h8M282 200h8" stroke="currentColor" stroke-width="0.8" opacity=".38"/>
-          </svg>
-
+          <span class="stage-corner stage-corner-tl" aria-hidden="true"></span>
+          <span class="stage-corner stage-corner-tr" aria-hidden="true"></span>
+          <span class="stage-corner stage-corner-bl" aria-hidden="true"></span>
+          <span class="stage-corner stage-corner-br" aria-hidden="true"></span>
+          <img class="empty-figure" src="/portrait.svg" alt="" draggable="false" />
           <div class="empty-copy">
-            <p class="empty-kicker">DROP A PORTRAIT</p>
-            <p class="empty-title">把照片放进来</p>
-            <p class="empty-hint">点击选择，或直接拖到这里</p>
+            <p class="empty-title">拖放照片到这里</p>
+            <p class="empty-hint">也可点击选择，或按 <kbd>Ctrl</kbd> + <kbd>V</kbd> 粘贴</p>
           </div>
-          <span class="measure-label measure-a">颧宽</span>
-          <span class="measure-label measure-b">下颌</span>
-          <span class="measure-label measure-c">中庭</span>
-          <span class="scan-line" aria-hidden="true"></span>
         </div>
 
         <div class="stage-live hidden" id="previewWrap">
@@ -122,10 +123,9 @@
             <div class="view-tabs" role="tablist" aria-label="照片查看方式">
               <button class="view-tab is-active" type="button" data-view="original" role="tab" aria-selected="true">原图</button>
               <button class="view-tab" type="button" data-view="compare" role="tab" aria-selected="false" disabled>增强对比</button>
-              <button class="view-tab" type="button" data-view="landmarks" role="tab" aria-selected="false">关键点</button>
+              <button class="view-tab" type="button" data-view="landmarks" role="tab" aria-selected="false" disabled>关键点</button>
               <button class="view-tab" type="button" data-view="mask" role="tab" aria-selected="false" disabled>分割掩膜</button>
             </div>
-            <span class="stage-index">PLATE 01</span>
           </div>
 
           <div class="stage-canvas" id="stageCanvas">
@@ -148,9 +148,9 @@
           <div class="stage-foot">
             <div class="stage-meta">
               <span class="meta-dot" aria-hidden="true"></span>
-              <span id="detectInfo">等待照片</span>
+              <span id="detectInfo" role="status">等待照片</span>
             </div>
-            <button class="link-btn" id="resetBtn" type="button">重新选一张</button>
+            <button class="link-btn" id="resetBtn" type="button">重选照片</button>
           </div>
 
           <div class="enhance-meta hidden" id="enhanceMeta" aria-live="polite">
@@ -176,52 +176,13 @@
       </div>
     </section>
 
-    <section class="section report hidden" id="scoreSection" aria-labelledby="scoreHeadline">
-      <header class="section-head" data-reveal>
-        <div class="section-heading">
-          <span class="section-index">02</span>
-          <h2 id="scoreHeadline">读脸</h2>
-        </div>
-        <p class="section-note">测量点来自 478 个面部关键点。<br />分数描述比例协调度，不评价长相。</p>
-      </header>
-
-      <div class="report-layout" data-reveal>
-        <div class="score-panel">
-          <div class="score-ring" id="scoreRing">
-            <svg viewBox="0 0 140 140" aria-hidden="true">
-              <circle class="ring-track" cx="70" cy="70" r="54"></circle>
-              <circle class="ring-fg" id="ringFg" cx="70" cy="70" r="54"></circle>
-            </svg>
-            <div class="score-ring-copy">
-              <span class="score-number" id="scoreValue">—</span>
-              <span class="score-unit">/ 100</span>
-            </div>
-          </div>
-          <div class="score-level" id="scoreLevel">等待测量</div>
-          <p class="shape-name" id="shapeName">未检测</p>
-          <p class="shape-confidence" id="shapeConfidence"></p>
-          <p class="shape-desc" id="shapeDesc"></p>
-          <div class="alt-shapes" id="altShapes" aria-label="相近脸型"></div>
-        </div>
-
-        <div class="metrics-panel">
-          <div class="panel-head">
-            <h3>关键比例</h3>
-            <span>MEASUREMENTS / 478 PTS</span>
-          </div>
-          <div class="metrics-grid" id="metricsGrid"></div>
-          <div class="breakdown" id="breakdown" aria-label="评分构成"></div>
-        </div>
-      </div>
-    </section>
-
-    <section class="section recommend hidden" id="recommendSection" aria-labelledby="recommendTitle">
-      <header class="section-head" data-reveal>
+    <section class="section recommend hidden" id="recommendSection" tabindex="-1" aria-labelledby="recommendTitle">
+      <header class="section-head">
         <div class="section-heading">
           <span class="section-index">03</span>
-          <h2 id="recommendTitle">选型单</h2>
+          <h2 id="recommendTitle">发型推荐</h2>
         </div>
-        <p class="section-note">按脸型比例筛选，再由大模型补充理由。<br />点一款，进入渲染。</p>
+        <p class="section-note">选择发型，查看试戴效果。</p>
       </header>
 
       <div class="rec-meta" id="recMeta"></div>
@@ -239,7 +200,7 @@
       <div class="rec-list" id="recList"></div>
 
       <div class="avoid-block" id="avoidBlock" hidden>
-        <span class="avoid-label">先避开</span>
+        <span class="avoid-label">其他发型注意点</span>
         <ul id="avoidList"></ul>
       </div>
 
@@ -249,37 +210,29 @@
       </div>
     </section>
 
-    <section class="section generate hidden" id="generateSection" aria-labelledby="generateTitle">
-      <header class="section-head" data-reveal>
+    <section class="section generate hidden" id="generateSection" tabindex="-1" aria-labelledby="generateTitle">
+      <header class="section-head">
         <div class="section-heading">
           <span class="section-index">04</span>
-          <h2 id="generateTitle">试穿</h2>
+          <h2 id="generateTitle">试发型</h2>
         </div>
-        <p class="section-note">图像模型只改头发，不改脸。<br />排队时间取决于服务商，请留在这里。</p>
+        <p class="section-note">拖动分隔线，比较前后效果。</p>
       </header>
 
       <div class="gen-stage" id="genStage" data-phase="idle">
         <img class="gen-backdrop" id="genBackdrop" alt="" aria-hidden="true" />
         <div class="gen-noise" aria-hidden="true"></div>
 
-        <div class="gen-placeholder" id="genPlaceholder">
-          <span class="gen-cross gen-cross-a" aria-hidden="true"></span>
-          <span class="gen-cross gen-cross-b" aria-hidden="true"></span>
-          <p class="gen-placeholder-kicker">RENDER BAY / 04</p>
-          <p class="gen-placeholder-title">等一张选型单</p>
-          <p class="gen-placeholder-hint">从上方挑一款发型，效果图会出现在这里。</p>
-        </div>
-
-        <div class="gen-processing hidden" id="genProcessing" aria-live="polite">
+        <div class="gen-processing hidden" id="genProcessing">
           <div class="gen-processing-head">
-            <span class="gen-chip" id="genStatus">准备中</span>
+            <span class="gen-chip" id="genStatus" role="status">准备中</span>
             <span class="gen-estimate" id="genEstimate">预计 40–120 秒</span>
           </div>
           <div class="gen-progress-row">
             <span class="gen-percent" id="genPercent"><span class="gen-num" id="genPercentNum">0</span><span>%</span></span>
             <span class="gen-elapsed" id="genElapsed">00:00</span>
           </div>
-          <div class="gen-bar" id="genBar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+          <div class="gen-bar" id="genBar" role="progressbar" aria-label="生成进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
             <span id="genBarFill"></span>
           </div>
           <ol class="gen-phases" id="genPhaseList">
@@ -288,7 +241,7 @@
             <li data-phase="render"><span>03</span>绘制发型</li>
             <li data-phase="save"><span>04</span>保存结果</li>
           </ol>
-          <p class="gen-hint">进度由服务端任务阶段驱动；排队、绘制和下载结果会分别显示。</p>
+          <p class="gen-hint">离开页面后，可在历史记录中查看结果。</p>
         </div>
 
         <div class="gen-result hidden" id="resultCompare">
@@ -303,28 +256,28 @@
         </div>
 
         <div class="gen-error hidden" id="genError" role="alert">
-          <p class="gen-error-kicker" id="genErrorKicker">RENDER INTERRUPTED</p>
           <p class="gen-error-title" id="genErrorTitle">渲染中断</p>
           <p class="gen-error-text" id="genErrorText"></p>
-          <button class="btn btn-primary" id="retryBtn" type="button">原样重试</button>
+          <button class="btn btn-primary" id="retryBtn" type="button">重新生成</button>
         </div>
 
         <div class="gen-result-actions hidden" id="genResultActions">
           <a class="btn btn-primary" id="downloadLink" href="#" download="facefit-look.jpg">下载效果图 <span class="btn-arrow">↗</span></a>
-          <button class="btn btn-line" id="regenBtn" type="button">再换一款</button>
-          <button class="link-btn" id="genBackBtn" type="button">回到选型单</button>
+          <button class="btn btn-line" id="regenBtn" type="button">重新生成</button>
+          <button class="link-btn" id="genBackBtn" type="button">换一款发型</button>
         </div>
 
         <p class="gen-note" id="genNote"></p>
       </div>
     </section>
 
-    <footer class="footer" data-reveal>
-      <div class="footer-mark">FaceFit<span>.</span></div>
-      <div class="footer-grid">
-        <p>关键点检测在本地完成；分析与生成时照片会传到本服务，并发送给硅基流动模型。历史记录保存脸型分数、推荐与生成结果，不保存原始上传照片。</p>
-        <p class="footer-meta">FACE STUDY / 001<br />课程设计 · 多模态脸型分析与发型推荐</p>
-      </div>
+    <footer class="footer">
+      <p><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg> 拍摄建议</p>
+      <span>单人正脸</span><span>光线均匀</span><span>露出额头和下颌</span>
+      <details>
+        <summary>照片与历史记录</summary>
+        <p>请使用有权处理的照片。本服务保存分析数据、发型建议和 AI 效果图，不保存原始照片。历史记录由服务的使用者共享，设置口令后需凭口令查看。</p>
+      </details>
     </footer>
   </main>
 
@@ -357,7 +310,7 @@
   <dialog class="dialog access-dialog" id="accessDialog" aria-labelledby="accessTitle">
     <form id="accessForm" class="dialog-body">
       <p class="eyebrow"><span>KEY</span> ACCESS</p>
-      <h2 id="accessTitle">这扇门需要一把钥匙</h2>
+      <h2 id="accessTitle">输入访问口令</h2>
       <p class="dialog-copy">服务器开启了访问口令。输入后只会保存在当前浏览器标签页。</p>
       <label class="field-label" for="accessInput">口令</label>
       <input class="text-field" id="accessInput" type="password" autocomplete="current-password" placeholder="输入访问口令" />
@@ -386,8 +339,9 @@
         </div>
         <button class="link-btn" id="historyRefreshBtn" type="button">刷新</button>
       </div>
-      <p class="history-status" id="historyStatus" aria-live="polite">打开后读取本机记录。</p>
+      <p class="history-status" id="historyStatus" aria-live="polite"></p>
       <div class="history-list" id="historyList"></div>
+      <button class="link-btn hidden" id="historyMoreBtn" type="button">加载更多</button>
       <div class="history-empty hidden" id="historyEmpty">
         <p class="history-empty-title">还没有记录</p>
         <p class="history-empty-copy">完成一次分析或生成后，结果会出现在这里。</p>

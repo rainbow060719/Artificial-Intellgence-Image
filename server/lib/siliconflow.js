@@ -8,7 +8,9 @@
  *
  * 统一处理：超时、429 指数退避重试、错误信息归一化。
  */
-import { writeFile } from 'node:fs/promises';
+import { writeFile, rename, rm } from 'node:fs/promises';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { imageExtension, MAX_IMAGE_BYTES } from './images.js';
 import { config, assertApiKey } from '../config.js';
 
 class ApiError extends Error {
@@ -19,63 +21,42 @@ class ApiError extends Error {
   }
 }
 
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
-async function request(path, { method = 'POST', body, timeoutMs, retry = config.maxRetry } = {}) {
+async function request(path, { body, timeoutMs = config.requestTimeoutMs, signal, retry = config.maxRetry } = {}) {
   assertApiKey();
-  let lastError;
-  for (let attempt = 0; attempt <= retry; attempt++) {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs || config.requestTimeoutMs);
+  const encoded = JSON.stringify(body);
+  for (let attempt = 0; ; attempt++) {
+    const timeout = AbortSignal.timeout(timeoutMs);
     try {
       const res = await fetch(config.apiBase + path, {
-        method,
+        method: 'POST',
         headers: {
           Authorization: `Bearer ${config.apiKey}`,
           'Content-Type': 'application/json',
         },
-        body: body ? JSON.stringify(body) : undefined,
-        signal: controller.signal,
+        body: encoded,
+        signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       });
-      const text = await res.text();
-      if (!res.ok) {
-        // 429 / 5xx 值得重试，其余（400/401/404）直接失败
-        const retryable = res.status === 429 || res.status >= 500;
-        const err = new ApiError(
-          `硅基流动接口返回 ${res.status}`,
-          res.status === 429 ? 429 : 502,
-          text.slice(0, 500),
-        );
-        if (retryable && attempt < retry) {
-          lastError = err;
-          await sleep(1000 * 2 ** attempt);
-          continue;
-        }
-        throw err;
+      if (res.ok) return await res.json();
+      await res.body?.cancel();
+      if (attempt >= retry || (res.status !== 429 && res.status < 500)) {
+        throw new ApiError(`硅基流动接口返回 ${res.status}`, res.status);
       }
-      return JSON.parse(text);
-    } catch (e) {
-      if (e instanceof ApiError) throw e;
-      lastError = e;
-      if (attempt < retry) {
-        await sleep(1000 * 2 ** attempt);
-        continue;
-      }
-      throw new ApiError(`请求失败：${e.name === 'AbortError' ? '超时' : e.message}`, 504, String(e));
-    } finally {
-      clearTimeout(timer);
+    } catch (error) {
+      signal?.throwIfAborted();
+      if (error instanceof ApiError) throw error;
+      if (attempt >= retry) throw new ApiError(timeout.aborted ? '请求超时' : '无法读取模型响应', 504);
     }
+    await sleep(1000 * 2 ** attempt, undefined, { signal });
   }
-  throw lastError;
 }
 
 /**
  * 对话补全。messages 支持多模态内容：
  *   { role:'user', content:[{type:'image_url',image_url:{url}}, {type:'text',text}] }
  */
-export async function chatCompletion({ model, messages, maxTokens = 1200, temperature = 0.4 }) {
+export async function chatCompletion({ model, messages, maxTokens = 1200, temperature = 0.4, signal }) {
   const data = await request('/chat/completions', {
-    body: { model, messages, max_tokens: maxTokens, temperature },
+    body: { model, messages, max_tokens: maxTokens, temperature }, signal,
   });
   const content = data?.choices?.[0]?.message?.content;
   if (typeof content !== 'string' || !content.trim()) {
@@ -100,19 +81,42 @@ export async function generateImage({ model, prompt, image, imageSize, steps = 2
   const data = await request('/images/generations', {
     body,
     timeoutMs: config.imageTimeoutMs,
+    retry: 0, // 超时无法确定是否已扣费，交由用户手动重试。
   });
   const url = data?.images?.[0]?.url;
   if (!url) throw new ApiError('模型未返回图片地址', 502, JSON.stringify(data).slice(0, 300));
   return { url, timings: data.timings || null, seed: data.seed ?? null };
 }
 
-/** 下载图片并写入本地文件，返回字节数 */
-export async function downloadImage(url, filePath) {
-  const res = await fetch(url);
-  if (!res.ok) throw new ApiError(`下载生成图片失败：${res.status}`, 502);
-  const buf = Buffer.from(await res.arrayBuffer());
-  await writeFile(filePath, buf);
-  return buf.length;
+/** 限制下载时间和体积，校验格式后再把完整图片发布到 uploads。 */
+export async function downloadImage(url, fileBase) {
+  const target = new URL(url);
+  if (target.protocol !== 'https:' && !(target.protocol === 'http:' && target.origin === new URL(config.apiBase).origin)) {
+    throw new ApiError('模型返回的图片地址无效');
+  }
+  const res = await fetch(target, { signal: AbortSignal.timeout(config.imageTimeoutMs), redirect: 'error' });
+  if (!res.ok || !res.body || Number(res.headers.get('content-length')) > MAX_IMAGE_BYTES) {
+    await res.body?.cancel();
+    throw new ApiError('效果图下载失败或文件过大');
+  }
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of res.body) {
+    size += chunk.length;
+    if (size > MAX_IMAGE_BYTES) throw new ApiError('效果图超过 10 MB');
+    chunks.push(chunk);
+  }
+  const bytes = Buffer.concat(chunks, size);
+  const extension = imageExtension(bytes);
+  if (!extension) throw new ApiError('模型返回的图片格式无效');
+  const temp = fileBase + '.tmp';
+  try {
+    await writeFile(temp, bytes);
+    await rename(temp, fileBase + '.' + extension);
+  } finally {
+    await rm(temp, { force: true });
+  }
+  return extension;
 }
 
 /** 从模型输出里稳健地取出 JSON（模型常把 JSON 包在 ```json 代码块里） */

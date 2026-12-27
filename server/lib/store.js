@@ -12,7 +12,7 @@
  *
  * 测试时可用 FACE_FIT_DATA_DIR 指向临时目录，避免污染开发数据库。
  */
-import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync, existsSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import { ROOT } from '../config.js';
 import { FACE_TYPES } from '../../shared/faceShape.js';
@@ -53,6 +53,7 @@ try {
     id             TEXT PRIMARY KEY,
     analysis_id    TEXT,
     created_at     INTEGER NOT NULL,
+    updated_at     INTEGER,
     hairstyle_name TEXT NOT NULL,
     hairstyle_prompt TEXT,
     status         TEXT NOT NULL,         -- queued/running/done/failed
@@ -70,13 +71,20 @@ try {
   CREATE INDEX IF NOT EXISTS idx_generations_status ON generations(status);
   CREATE INDEX IF NOT EXISTS idx_generations_analysis_id ON generations(analysis_id);
   `);
+  if (!db.prepare('PRAGMA table_info(generations)').all().some((col) => col.name === 'updated_at')) {
+    db.exec('ALTER TABLE generations ADD COLUMN updated_at INTEGER');
+  }
 } catch (e) {
+  if (process.env.FACE_FIT_STORE !== 'json' && e.code !== 'ERR_UNKNOWN_BUILTIN_MODULE') throw e;
   // 没有 node:sqlite：用 JSON 文件模拟同样的接口
   const file = join(DATA_DIR, 'facefit.json');
   jsonStore = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : { analyses: [], generations: [] };
   jsonStore.analyses ||= [];
   jsonStore.generations ||= [];
-  flush = () => writeFileSync(file, JSON.stringify(jsonStore, null, 2), 'utf8');
+  flush = () => {
+    writeFileSync(file + '.tmp', JSON.stringify(jsonStore), 'utf8');
+    renameSync(file + '.tmp', file);
+  };
   console.warn(`[store] node:sqlite 不可用（${e.message}），已降级为 JSON 文件存储`);
 }
 
@@ -166,6 +174,7 @@ function mapGeneration(row, detail = false) {
     analysisId: row.analysis_id,
     createdAt: toIso(row.created_at),
     createdAtMs: row.created_at,
+    updatedAt: toIso(row.updated_at ?? row.created_at),
     hairstyleName: row.hairstyle_name,
     status: row.status,
     model: row.model,
@@ -218,6 +227,7 @@ export function saveGeneration(job) {
     id: job.id,
     analysis_id: job.analysisId,
     created_at: job.createdAt,
+    updated_at: job.updatedAt,
     hairstyle_name: job.hairstyleName,
     hairstyle_prompt: job.hairstylePrompt,
     status: job.status,
@@ -228,14 +238,15 @@ export function saveGeneration(job) {
   };
   if (db) {
     db.prepare(
-      `INSERT INTO generations (id, analysis_id, created_at, hairstyle_name, hairstyle_prompt, status, model, image_path, note, error)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO generations (id, analysis_id, created_at, updated_at, hairstyle_name, hairstyle_prompt, status, model, image_path, note, error)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET status=excluded.status, model=excluded.model,
-         image_path=excluded.image_path, note=excluded.note, error=excluded.error`,
+         image_path=excluded.image_path, note=excluded.note, error=excluded.error, updated_at=excluded.updated_at`,
     ).run(
       record.id,
       record.analysis_id,
       record.created_at,
+      record.updated_at,
       record.hairstyle_name,
       record.hairstyle_prompt,
       record.status,
@@ -250,6 +261,18 @@ export function saveGeneration(job) {
     else jsonStore.generations.push(record);
     flush();
   }
+}
+
+// 单进程队列不保存原图，重启后无法继续未完成的任务。
+export function markInterruptedGenerations() {
+  const error = '服务已重启，请重新选择照片后再试。';
+  if (db) {
+    db.prepare("UPDATE generations SET status='failed', error=?, updated_at=? WHERE status IN ('queued','running')").run(error, Date.now());
+    return;
+  }
+  const pending = jsonStore.generations.filter((row) => ['queued', 'running'].includes(row.status));
+  for (const row of pending) Object.assign(row, { status: 'failed', error, updated_at: Date.now() });
+  if (pending.length) flush();
 }
 
 // ---------------------------------------------------------------- 查询
@@ -293,7 +316,7 @@ export function queryAnalyses(filters = {}) {
       ? '*'
       : 'id, created_at, face_type, confidence, total_score, recommend_src';
     const rows = db
-      .prepare(`SELECT ${columns} FROM analyses${whereSql} ORDER BY created_at ${f.order.toUpperCase()} LIMIT ? OFFSET ?`)
+      .prepare(`SELECT ${columns} FROM analyses${whereSql} ORDER BY created_at ${f.order.toUpperCase()}, rowid ${f.order.toUpperCase()} LIMIT ? OFFSET ?`)
       .all(...params, f.limit, f.offset);
     return {
       items: rows.map((row) => mapAnalysis(row, f.detail)),
@@ -357,9 +380,9 @@ export function queryGenerations(filters = {}) {
     const total = db.prepare(`SELECT COUNT(*) AS n FROM generations${whereSql}`).get(...params).n;
     const columns = f.detail
       ? '*'
-      : 'id, analysis_id, created_at, hairstyle_name, status, model, image_path, note, error';
+      : 'id, analysis_id, created_at, updated_at, hairstyle_name, status, model, image_path, note, error';
     const rows = db
-      .prepare(`SELECT ${columns} FROM generations${whereSql} ORDER BY created_at ${f.order.toUpperCase()} LIMIT ? OFFSET ?`)
+      .prepare(`SELECT ${columns} FROM generations${whereSql} ORDER BY created_at ${f.order.toUpperCase()}, rowid ${f.order.toUpperCase()} LIMIT ? OFFSET ?`)
       .all(...params, f.limit, f.offset);
     return {
       items: rows.map((row) => mapGeneration(row, f.detail)),

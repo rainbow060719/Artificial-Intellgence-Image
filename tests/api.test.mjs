@@ -15,7 +15,7 @@
  *      - 历史记录筛选、分页、详情、非法参数
  *
  * 注意：测试用 FACE_FIT_DATA_DIR 指向临时目录，不会污染 data/facefit.db；
- *       生成的 uploads/<id>.jpg 会在 after 中删除。
+ *       FACE_FIT_UPLOAD_DIR 同样使用临时目录。
  */
 import { describe, test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -25,7 +25,7 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { basename, join } from 'node:path';
+import { join } from 'node:path';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 
@@ -79,7 +79,6 @@ const ctx = {
   mockServer: null,
   mockBase: '',
   tmpDataDir: '',
-  uploads: [],
 };
 
 function sendMockJson(res, status, data) {
@@ -237,6 +236,9 @@ async function apiAt(base, path, { method = 'GET', body, rawBody, headers = {} }
 }
 
 async function api(path, options) {
+  if (!options?.method && /^\/api\/(generate|history)/.test(path)) {
+    return apiAt(ctx.appBase, path, { headers: auth, ...options });
+  }
   return apiAt(ctx.appBase, path, options);
 }
 
@@ -285,6 +287,7 @@ describe('FaceFit API', { concurrency: false }, () => {
         IMAGE_CONCURRENCY: '1',
         IMAGE_MIN_INTERVAL_MS: '0',
         FACE_FIT_DATA_DIR: ctx.tmpDataDir,
+        FACE_FIT_UPLOAD_DIR: join(ctx.tmpDataDir, 'uploads'),
         NODE_ENV: 'test',
         NODE_NO_WARNINGS: '1',
       },
@@ -297,9 +300,6 @@ describe('FaceFit API', { concurrency: false }, () => {
 
   after(async () => {
     await stopChild(ctx.app);
-    for (const url of ctx.uploads) {
-      await rm(join(ROOT, 'uploads', basename(url)), { force: true });
-    }
     if (ctx.mockServer) {
       ctx.mockServer.closeAllConnections?.();
       await new Promise((resolve) => ctx.mockServer.close(resolve));
@@ -352,9 +352,36 @@ describe('FaceFit API', { concurrency: false }, () => {
     });
     assert.equal(wrongGenerate.status, 401);
 
-    // 历史查询不消耗模型额度，保持公开可读
-    const history = await api('/api/history?kind=analyses');
-    assert.equal(history.status, 200);
+    const history = await apiAt(ctx.appBase, '/api/history?kind=analyses');
+    assert.equal(history.status, 401);
+  });
+
+  test('静态资源支持条件请求和 HEAD，演示页可以加载', async () => {
+    for (const path of ['/', '/enhance/demo.html', '/vendor/mediapipe/wasm/vision_wasm_internal.wasm', '/models/face_landmarker.task']) {
+      const head = await api(path, { method: 'HEAD' });
+      assert.equal(head.status, 200);
+      assert.equal(head.text, '');
+      assert.ok(Number(head.headers.get('content-length')) > 0);
+      const etag = head.headers.get('etag');
+      assert.ok(etag);
+      assert.equal((await api(path, { headers: { 'If-None-Match': etag } })).status, 304);
+    }
+  });
+
+  test('拒绝非对象、错误类型和伪造图片', async () => {
+    const plain = await fetch(ctx.appBase + '/api/analyze', { method: 'POST', headers: auth, body: '{}' });
+    assert.equal(plain.status, 415);
+    for (const body of [null, [], 'test']) {
+      const result = await api('/api/analyze', { method: 'POST', headers: auth, body });
+      assert.equal(result.status, 400);
+    }
+    for (const image of ['data:image/png;base64,', 'data:image/png;base64,!!!!', IMAGE.replace('png', 'jpeg')]) {
+      const result = await api('/api/analyze', { method: 'POST', headers: auth, body: makePayload({ image }) });
+      assert.equal(result.body.code, 'INVALID_IMAGE');
+    }
+    for (const body of [makePayload({ shape: { type: 'constructor' } }), makePayload({ metrics: { symmetry: null } })]) {
+      assert.equal((await api('/api/analyze', { method: 'POST', headers: auth, body })).status, 422);
+    }
   });
 
   test('未检测到人脸 / 指标缺失返回 422 NO_FACE', async () => {
@@ -470,6 +497,7 @@ describe('FaceFit API', { concurrency: false }, () => {
       '/api/history?faceType=banana',
       '/api/history?status=unknown',
       '/api/history?since=not-a-date',
+      '/api/history?since=9007199254740991',
       '/api/history?minScore=90&maxScore=10',
     ]) {
       const res = await api(path);
@@ -563,11 +591,16 @@ describe('FaceFit API', { concurrency: false }, () => {
     assert.equal(done.model, 'Qwen/Qwen-Image-Edit');
     assert.match(done.imageUrl, /^\/uploads\//);
     ctx.generationId = submitted.body.taskId;
-    ctx.uploads.push(done.imageUrl);
 
-    const image = await fetch(ctx.appBase + done.imageUrl);
+    for (const path of [done.imageUrl, submitted.body.pollUrl, '/api/history', '/api/history/' + ctx.analysisId]) {
+      const denied = await apiAt(ctx.appBase, path);
+      assert.equal(denied.status, 401, path);
+      assert.equal(denied.body.needCode, true);
+    }
+    const image = await fetch(ctx.appBase + done.imageUrl, { headers: auth });
+    assert.match(image.headers.get('cache-control'), /no-store/);
     assert.equal(image.status, 200);
-    assert.match(String(image.headers.get('content-type')), /image\/jpeg/);
+    assert.match(String(image.headers.get('content-type')), /image\/png/);
     const bytes = Buffer.from(await image.arrayBuffer());
     assert.ok(bytes.length > 0);
   });
@@ -625,6 +658,35 @@ describe('FaceFit API', { concurrency: false }, () => {
     assert.ok(byAnalysis.body.generations.every((item) => item.analysisId === ctx.analysisId));
   });
 
+  test('即使没有轮询任务，历史中仍然会保存最终结果', async () => {
+    const submitted = await api('/api/generate', { method: 'POST', headers: auth, body: { image: IMAGE, hairstyleName: '无需轮询' } });
+    assert.equal(submitted.status, 202);
+    let item;
+    for (let i = 0; i < 30; i++) {
+      await delay(100);
+      item = (await api('/api/history/' + submitted.body.taskId)).body.item;
+      if (item.status === 'done') break;
+    }
+    assert.equal(item.status, 'done');
+    assert.ok(item.imageUrl.endsWith('.png'));
+    assert.ok(item.updatedAt >= item.createdAt);
+  });
+
+  test('仅规则推荐不调用外部模型，尊重偏好且提供完整发型描述', async () => {
+    const body = { ...makePayload({ image: null }), localOnly: true, gender: 'female' };
+    const res = await api('/api/analyze', { method: 'POST', headers: auth, body });
+    assert.equal(res.body.localPreview, true);
+    assert.equal(res.body.source, 'fallback');
+    assert.equal(res.body.crossCheck, undefined);
+    const styles = (await api('/api/hairstyles')).body.hairstyles;
+    assert.equal(res.body.recommendations.length, 3);
+    for (const rec of res.body.recommendations) {
+      const style = styles.find((s) => s.id === rec.id);
+      assert.notEqual(style.gender, 'male');
+      assert.equal(rec.prompt, style.prompt);
+    }
+  });
+
   test('未知生成任务返回 404', async () => {
     const res = await api('/api/generate/not-a-real-task');
     assert.equal(res.status, 404);
@@ -635,6 +697,62 @@ describe('FaceFit API', { concurrency: false }, () => {
     const res = await api('/api/nope');
     assert.equal(res.status, 404);
     assert.equal(res.body.code, 'NOT_FOUND');
+  });
+
+  test('请求体超过上限时返回 413 JSON，后续请求正常', async () => {
+    const res = await api('/api/analyze', { method: 'POST', headers: auth, rawBody: ' '.repeat(20 * 1024 * 1024 + 1) });
+    assert.equal(res.status, 413);
+    assert.equal(res.body.code, 'PAYLOAD_TOO_LARGE');
+    assert.equal((await api('/api/health')).status, 200);
+  });
+
+  test('队列容量、间隔等待和重启恢复，完成结果保留，未完成任务标记中断', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'facefit-restart-'));
+    const port = await freePort();
+    const base = `http://127.0.0.1:${port}`;
+    const launch = () => spawn(process.execPath, [join(ROOT, 'server/index.js')], {
+      stdio: 'ignore',
+      env: {
+        ...process.env, PORT: String(port), ACCESS_CODE: '', SF_API_KEY: 'mock-only',
+        SF_API_BASE: ctx.mockBase + '/v1', SF_EDIT_MODEL: 'mock-edit', SF_FALLBACK_IMAGE_MODEL: '',
+        FACE_FIT_DATA_DIR: dir, FACE_FIT_UPLOAD_DIR: join(dir, 'uploads'),
+        IMAGE_CONCURRENCY: '2', IMAGE_MIN_INTERVAL_MS: '30000', IMAGE_QUEUE_LIMIT: '1',
+      },
+    });
+    const submit = () => apiAt(base, '/api/generate', { method: 'POST', body: { image: IMAGE, hairstyleName: '测试发型' } });
+    let child = launch();
+    try {
+      await waitForHealth(base, 15000, child);
+      const first = await submit();
+      assert.equal(first.status, 202);
+      const second = await submit();
+      assert.equal(second.body.status, 'queued');
+      assert.equal(second.body.queuePosition, 1);
+      const third = await submit();
+      assert.equal(third.status, 429);
+      assert.equal(third.body.code, 'QUEUE_FULL');
+      let done;
+      for (let i = 0; i < 25; i++) {
+        await delay(100);
+        done = (await apiAt(base, first.body.pollUrl)).body;
+        if (done.status === 'done') break;
+      }
+      assert.equal(done.status, 'done');
+      await stopChild(child);
+      child = launch();
+      await waitForHealth(base, 15000, child);
+      const restored = (await apiAt(base, first.body.pollUrl)).body;
+      assert.equal(restored.status, 'done');
+      assert.equal(restored.imageUrl, done.imageUrl);
+      assert.equal(restored.updatedAt, done.updatedAt);
+      assert.equal((await apiAt(base, restored.imageUrl)).status, 200);
+      const failed = (await apiAt(base, second.body.pollUrl)).body;
+      assert.equal(failed.status, 'failed');
+      assert.match(failed.error, /重启/);
+    } finally {
+      await stopChild(child);
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 
   test('JSON 存储降级路径可用（FACE_FIT_STORE=json）', async () => {
@@ -657,6 +775,7 @@ describe('FaceFit API', { concurrency: false }, () => {
         MAX_RETRY: '0',
         FACE_FIT_DATA_DIR: dataDir,
         FACE_FIT_STORE: 'json',
+        FACE_FIT_UPLOAD_DIR: join(dataDir, 'uploads'),
         NODE_ENV: 'test',
         NODE_NO_WARNINGS: '1',
       },

@@ -37,11 +37,12 @@
 | `id` | TEXT | PK | UUID，接口返回的 `taskId` |
 | `analysis_id` | TEXT | FK → `analyses.id` | 可为空；接口会校验存在性 |
 | `created_at` | INTEGER | NOT NULL | 毫秒时间戳 |
+| `updated_at` | INTEGER | 可空 | 最近一次状态变化的毫秒时间戳，旧记录回退到创建时间 |
 | `hairstyle_name` | TEXT | NOT NULL | 发型名称 |
 | `hairstyle_prompt` | TEXT | — | 发给图像编辑模型的描述 |
 | `status` | TEXT | NOT NULL | `queued/running/done/failed` |
 | `model` | TEXT | — | 实际使用的图像编辑模型 |
-| `image_path` | TEXT | — | `/uploads/<taskId>.jpg` |
+| `image_path` | TEXT | — | `/uploads/<taskId>.<jpg|png|webp>` |
 | `note` | TEXT | — | 预留备注 |
 | `error` | TEXT | — | 失败原因（脱敏后的可读信息） |
 
@@ -67,6 +68,7 @@ CREATE TABLE IF NOT EXISTS generations (
   id             TEXT PRIMARY KEY,
   analysis_id    TEXT,
   created_at     INTEGER NOT NULL,
+  updated_at     INTEGER,
   hairstyle_name TEXT NOT NULL,
   hairstyle_prompt TEXT,
   status         TEXT NOT NULL,
@@ -164,7 +166,7 @@ ORDER BY created_at DESC;
 `store.js` 在 SQLite 不可用时：
 
 - 读取 `data/facefit.json`（不存在则初始化 `{analyses: [], generations: []}`）；
-- 每次写入后同步 `JSON.stringify(..., null, 2)`；
+- 每次状态变化先写入临时文件，再重命名替换 JSON 文件。查询不触发写入。
 - 查询在内存中做同样的过滤、排序、分页，字段映射与 SQLite 路径一致；
 - 适合演示/低并发；并发写入较多时仍建议 SQLite。
 
@@ -173,11 +175,9 @@ ORDER BY created_at DESC;
 ## 8. 数据生命周期与隐私
 
 - `analyses` 保存的是**指标与推荐结果**，不保存原图。
-- `generations.image_path` 指向 `uploads/<taskId>.jpg`，是生成后的效果图；`uploads/` 已被 `.gitignore` 忽略。
+- `generations.image_path` 指向 `uploads/<taskId>.<jpg|png|webp>`，是生成后的效果图；`uploads/` 已被 `.gitignore` 忽略。
 - 数据库文件 `data/*.db` 与 `data/facefit.json` 已被 `.gitignore` 忽略，不应提交。
-- 原图仍会通过 `/api/analyze`、`/api/generate` 发送给模型服务商（见 API 文档“已知边界”）；报告和页面文案需要如实说明。
-- 生产环境建议：
-  - 给 `/api/history` 增加鉴权；
-  - 生成图片设置 TTL（如 7 天）定时清理；
-  - 不把照片/生成图写入应用日志；
-  - 在采集页增加隐私告知与同意。
+- AI 模式会将照片发给模型服务商。本机模式仅向本服务提交测量、评分和偏好。
+- 设置 `ACCESS_CODE` 后，读取历史、查询生成状态和下载图片都要提供同一口令。不同使用者共享记录。
+- 同一目录限一个服务进程。启动时自动补充 `updated_at`，将上一进程遗留的排队和运行中任务标为失败。
+- 历史和效果图未设置自动清理期限。临时部署可分别用 `FACE_FIT_DATA_DIR` 与 `FACE_FIT_UPLOAD_DIR` 隔离两类文件。

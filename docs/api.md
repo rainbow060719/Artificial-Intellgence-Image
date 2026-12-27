@@ -8,9 +8,9 @@
 | 项 | 说明 |
 |---|---|
 | 请求体 | `application/json`，上限 **20 MB**（一张 base64 照片足够） |
-| 鉴权 | 设置 `ACCESS_CODE` 后，`POST /api/analyze` 与 `POST /api/generate` 需要请求头 `X-Access-Code: <口令>` |
+| 鉴权 | 设置 `ACCESS_CODE` 后，分析、生成、任务查询、历史列表及详情、`/uploads/` 图片都需要请求头 `X-Access-Code: <口令>` |
 | 时间 | 数据库存毫秒时间戳；响应同时给 `createdAtMs`（数字）和 `createdAt`（ISO 8601） |
-| 图片 | `data:image/jpeg|png|webp;base64,...`，前端默认 JPEG |
+| 图片 | `data:image/jpeg|png|webp;base64,...`，前端默认 JPEG，文件上限 10 MB，校验 Base64 与文件签名 |
 | 错误 | `{ "error": "可读信息", "code": "机器码", "detail": ... }`；`detail` 可能为空 |
 
 ## 2. 接口一览
@@ -21,7 +21,7 @@
 | GET | `/api/hairstyles` | 发型库 | 否 |
 | GET | `/api/history` | 历史记录查询（筛选/分页） | 否 |
 | GET | `/api/history/:id` | 单条历史详情 | 否 |
-| POST | `/api/analyze` | 脸型指标 → 脸型描述与发型推荐 | 是 |
+| POST | `/api/analyze` | 脸型指标 → 脸型描述与发型推荐 | AI 模式消耗 |
 | POST | `/api/generate` | 提交效果图生成任务，返回 `taskId` | 是 |
 | GET | `/api/generate/:id` | 查询任务状态 | 否 |
 
@@ -187,12 +187,16 @@
   },
   "score": { "total": 96, "level": "协调度较高", "breakdown": [] },
   "image": "data:image/jpeg;base64,...",
+  "localOnly": false,
+  "gender": "",
   "faceDetected": true
 }
 ```
 
 必填：`metrics`、`shape`、`score`；`image` 可选（不传则只按指标推荐，不做视觉交叉校验）。
-接口会校验：
+可选字段 `gender` 接受 `male`、`female` 或空串。指定 `localOnly: true` 时请省略 `image` 或传 `null`。后端只使用发型库推荐，无需模型密钥，并向历史写入分析与推荐。
+
+校验规则如下。
 
 - `faceDetected === false` → `422 NO_FACE`；
 - 缺少 `metrics/shape/score` → `422 NO_FACE`；
@@ -207,6 +211,7 @@
 ```json
 {
   "analysisId": "0f0d...",
+  "localPreview": false,
   "description": "……",
   "recommendations": [
     { "name": "侧分纹理短发", "reason": "……", "styling": "……", "id": "side-part-textured", "prompt": "……" }
@@ -219,7 +224,8 @@
 }
 ```
 
-- `source=fallback` 表示大模型失败，已用本地规则推荐；此时有 `llmError`。
+- `source=fallback` 表示使用发型库推荐。模型调用失败时会有 `llmError`。
+- `localPreview=true` 表示本次使用本机模式或服务未配置密钥，前端不提交生成任务。
 - 无论 LLM 成功与否，只要输入合法就返回 200 并落库；这是“推荐不中断”的设计。
 
 ## 6. POST /api/generate
@@ -271,8 +277,9 @@
 }
 ```
 
-`status`：`queued` / `running` / `done` / `failed`；`progress`：0/60/100（展示用估算）。
-任务不存在（例如服务重启后内存任务丢失）→ `404 TASK_NOT_FOUND`；数据库里的历史仍可通过 `/api/history` 查。
+任务状态依次为 `queued`、`running`、`done` 或 `failed`。阶段进度 `progress` 为排队 0、模型请求 35、备用模型请求 45、下载 78、终态 100。终态以 `status` 区分成功与失败。等待时 `queuePosition` 从 1 开始。
+
+进度查询只读。任务状态在入队、启动、结束时持久化。服务重启后仍可查询任务，未完成的任务标为失败。不存在的任务返回 `404 TASK_NOT_FOUND`。取图时使用返回的 `imageUrl`，不要固定扩展名。
 
 ## 8. 错误码
 
@@ -291,7 +298,9 @@
 | 404 | `TASK_NOT_FOUND` | 生成任务不存在 |
 | 404 | `HISTORY_NOT_FOUND` | 历史记录不存在 |
 | 404 | `NOT_FOUND` | 未知接口 |
-| 413 | `PAYLOAD_TOO_LARGE` | 请求体超过 20MB |
+| 413 | `PAYLOAD_TOO_LARGE` | 请求体超过 20 MB |
+| 415 | `UNSUPPORTED_MEDIA_TYPE` | Content-Type 需要 application/json |
+| 429 | `QUEUE_FULL` | 等待任务已达 IMAGE_QUEUE_LIMIT |
 | 422 | `NO_FACE` | 未检测到人脸 / 缺少指标 |
 | 422 | `INVALID_ANALYSIS` | 指标或脸型/评分超出合理范围 |
 | 500 | — | 未预期异常（不返回堆栈） |
@@ -304,10 +313,10 @@
 curl http://localhost:5173/api/health
 
 # 最近 5 条已完成的生成记录
-curl "http://localhost:5173/api/history?kind=generations&status=done&limit=5"
+curl -H "X-Access-Code: your-code" "http://localhost:5173/api/history?kind=generations&status=done&limit=5"
 
 # 按脸型 + 时间筛选分析记录，并带出指标详情
-curl "http://localhost:5173/api/history?kind=analyses&faceType=oval&since=2026-12-01&detail=1"
+curl -H "X-Access-Code: your-code" "http://localhost:5173/api/history?kind=analyses&faceType=oval&since=2026-12-01&detail=1"
 
 # 提交分析（需要口令）
 curl -X POST http://localhost:5173/api/analyze \
@@ -318,7 +327,7 @@ curl -X POST http://localhost:5173/api/analyze \
 
 ## 10. 已知边界
 
-1. **历史接口默认公开**：不消耗模型额度，因此没有强制口令；如果部署到公网，建议给 `/api/history` 也加口令或管理员鉴权。
-2. **照片会发给模型服务商**：浏览器本地只做关键点与几何分析；`/api/analyze`（多模态推荐）和 `/api/generate`（图像编辑）会把 base64 照片发送到硅基流动。页面文案“照片不上传第三方”需要修正，或提供“仅指标、不传照片”的隐私模式。
-3. **服务重启后内存任务丢失**：`GET /api/generate/:id` 返回 404，但数据库历史仍在。
+1. 配置访问口令后，持有同一口令的使用者可以查看同一批历史记录和生成图片。
+2. AI 模式会向硅基流动提交照片。本机模式仍会把比例、脸型、评分与偏好提交给本服务。
+3. 队列仅支持一个进程使用同一数据目录。重启后需要重新选图才能重试中断的任务。
 4. **真实人脸检测不在后端**：后端只校验指标契约；恶意客户端可以伪造指标。公网部署应增加服务端人脸检测或限流/鉴权。

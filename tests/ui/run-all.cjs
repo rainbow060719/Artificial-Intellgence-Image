@@ -1,40 +1,40 @@
 /**
- * UI 测试统一入口：起临时服务 → 依次跑 4 个测试 → 关服务。
+ * UI 测试统一入口：起临时服务 → 逐个运行用例 → 关服务。
  * 运行：node tests/ui/run-all.cjs（需要 npx playwright 或本地安装 playwright）
  */
 const { spawn } = require('node:child_process');
 const { mkdtempSync, rmSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const path = require('node:path');
-const http = require('node:http');
+const { createInterface } = require('node:readline');
 
-const PORT = process.env.FACEFIT_TEST_PORT || '5199';
-const BASE = `http://localhost:${PORT}`;
+const PORT = process.env.FACEFIT_TEST_PORT || '0';
 const ROOT = path.join(__dirname, '..', '..');
-const TESTS = ['full-flow.cjs', 'gender.cjs', 'progress.cjs', 'history.cjs'];
+const TESTS = ['full-flow.cjs', 'gender.cjs', 'progress.cjs', 'history.cjs', 'desktop.cjs', 'access.cjs'];
 
-function waitForHealth(attempt = 0) {
-  return new Promise((resolve, reject) => {
-    const req = http.get(`${BASE}/api/health`, (res) => {
-      res.resume();
-      if (res.statusCode === 200) return resolve();
-      retry();
-    });
-    req.on('error', retry);
-    function retry() {
-      if (attempt > 60) return reject(new Error('服务 30 秒内未就绪'));
-      setTimeout(() => waitForHealth(attempt + 1).then(resolve, reject), 500);
+// 只使用当前测试进程成功绑定的地址，避免误连开发中的真实服务。
+async function waitForServer(server) {
+  const lines = createInterface({ input: server.stdout });
+  const timer = setTimeout(() => lines.close(), 30000);
+  try {
+    for await (const line of lines) {
+      const match = line.match(/http:\/\/localhost:\d+/);
+      if (match) return match[0];
     }
-  });
+    throw new Error('测试服务启动失败，请检查测试端口与配置。');
+  } finally {
+    clearTimeout(timer);
+    lines.close();
+  }
 }
 
-function runTest(file) {
+function runTest(file, base) {
   return new Promise((resolve) => {
     console.log(`\n===== ${file} =====`);
     const child = spawn(process.execPath, [path.join(__dirname, file)], {
       cwd: ROOT,
       stdio: 'inherit',
-      env: { ...process.env, FACEFIT_BASE_URL: BASE },
+      env: { ...process.env, FACEFIT_BASE_URL: base },
     });
     child.on('exit', (code) => resolve(code === 0 ? 0 : 1));
   });
@@ -44,17 +44,24 @@ function runTest(file) {
   const dataDir = mkdtempSync(path.join(tmpdir(), 'facefit-ui-test-'));
   const server = spawn(process.execPath, ['server/index.js'], {
     cwd: ROOT,
-    stdio: 'ignore',
-    env: { ...process.env, PORT, FACE_FIT_DATA_DIR: dataDir },
+    stdio: ['ignore', 'pipe', 'ignore'],
+    env: {
+      ...process.env, PORT, FACE_FIT_DATA_DIR: dataDir, FACE_FIT_UPLOAD_DIR: path.join(dataDir, 'uploads'),
+      SF_API_KEY: 'mock-only', SF_API_BASE: 'http://127.0.0.1:1/v1', ACCESS_CODE: '', MAX_RETRY: '0',
+    },
   });
 
   let failed = 0;
   try {
-    await waitForHealth();
-    console.log(`测试服务已就绪：${BASE}（隔离数据目录，不碰真实数据库）`);
-    for (const test of TESTS) failed += await runTest(test);
+    const base = await waitForServer(server);
+    console.log(`测试服务已就绪：${base}（隔离数据目录，不碰真实数据库）`);
+    for (const test of TESTS) failed += await runTest(test, base);
   } finally {
-    server.kill();
+    if (server.exitCode === null) {
+      const stopped = new Promise((resolve) => server.once('exit', resolve));
+      server.kill();
+      await stopped;
+    }
     try { rmSync(dataDir, { recursive: true, force: true }); } catch { /* Windows 句柄延迟，忽略 */ }
   }
 

@@ -1,25 +1,13 @@
-/**
- * FaceFit · 面部肖像室
- * 前端主程序：照片舞台 / 增强对比 / 分割掩膜 / 推荐 / 异步生成 / 摄像头。
- *
- * 设计约束：
- * - /enhance.js 与 /segment.js 由其他同学负责，当前可能不存在；
- *   这里先探测再动态 import，缺失时降级到浏览器预览。
- * - 所有来自 LLM / 服务端的文本都走 textContent 或 DOM API，不拼 innerHTML。
- */
-
+/** FaceFit · 照片分析、发型推荐与效果预览。 */
+import { apiGet, apiPost, loadResultUrl, releaseResultUrl } from './api.js';
+import { composePreview } from './hair-preview.js';
+import { prepareEnhancement, maskCanvas } from './processing.js';
 import { FaceLandmarker, FilesetResolver } from '/vendor/mediapipe/vision_bundle.mjs';
 import { analyzeLandmarks, FACE_TYPES, FACE_OVAL, LM } from '/shared/faceShape.js';
 
-const $ = (id) => document.getElementById(id);
+import { $, setHidden } from './dom.js';
+import { initHistory } from './history.js';
 
-/** hidden 属性与 .hidden 类必须同步，否则初始 class 会把元素永久压住。 */
-function setHidden(id, hidden) {
-  const node = typeof id === 'string' ? $(id) : id;
-  if (!node) return;
-  node.hidden = hidden;
-  node.classList.toggle('hidden', hidden);
-}
 const MAX_SIDE = 1024;
 const MAX_FILE_BYTES = 10 * 1024 * 1024;
 const MIN_IMAGE_SIDE = 320;
@@ -30,9 +18,11 @@ const state = {
   modelLoading: false,
   modelReady: false,
   session: 0,
-  busy: false,
+  processing: null,
+  recommendRequest: null,
+  localPreview: false,
+  segmentationStarted: false,
   view: 'original',
-  viewTouched: false,
   sourceCanvas: null,
   originalCanvas: null,
   imageDataUrl: '',
@@ -42,22 +32,14 @@ const state = {
   analysisId: null,
   recommendations: [],
   selected: null,
-  selectedIndex: -1,
   hairstyles: [],
   gender: '',
-  enhanceModule: null,
-  segmentModule: null,
   enhancement: null,
   masks: null,
   maskOpacity: 55,
   gen: {
     taskId: null,
-    payload: null,
-    rec: null,
     phase: 'idle',
-    progress: 0,
-    realProgress: false,
-    queuePosition: null,
     startedAt: 0,
     pollTimer: null,
     tickTimer: null,
@@ -66,18 +48,11 @@ const state = {
   },
   camera: {
     stream: null,
+    token: 0,
     facing: 'user',
     countdownTimer: null,
     capturedBlob: null,
   },
-  history: {
-    kind: 'all',
-    token: 0,
-    loading: false,
-    detailOpen: false,
-  },
-  accessResolve: null,
-  accessOpen: false,
 };
 
 /* =========================================================
@@ -86,61 +61,96 @@ const state = {
 
 boot();
 
-async function boot() {
-  initMotion();
+function boot() {
+  initNavigation();
   bindEvents();
-  setStep(1);
+  updateStep();
   setView('original');
-  updateDetectInfo('等待照片');
-  loadHealth();
+  updatePrivacy();
+  state.healthTask = loadHealth();
   loadHairstyles();
-  loadOptionalModules();
-  await initLandmarker();
+  state.modelTask = initLandmarker();
 }
 
-function initMotion() {
-  document.documentElement.classList.add('js');
-
-  const revealItems = [...document.querySelectorAll('[data-reveal]')];
-  if (!('IntersectionObserver' in window)) {
-    revealItems.forEach((item) => item.classList.add('is-visible'));
-  } else {
-    const observer = new IntersectionObserver((entries) => {
-      for (const entry of entries) {
-        if (!entry.isIntersecting) continue;
-        entry.target.classList.add('is-visible');
-        observer.unobserve(entry.target);
+function initNavigation() {
+  for (const button of document.querySelectorAll('.flow-step')) {
+    button.addEventListener('click', () => {
+      const target = $(button.getAttribute('aria-controls'));
+      if (button.dataset.step === '1' && state.analysis) {
+        $('fileInput').click();
+        return;
       }
-    }, { threshold: 0.15, rootMargin: '0px 0px -6% 0px' });
-    revealItems.forEach((item) => observer.observe(item));
+      scrollToElement(target);
+    });
   }
-
-  let progress = document.querySelector('.scroll-progress');
-  if (!progress) {
-    progress = document.createElement('div');
-    progress.className = 'scroll-progress';
-    progress.setAttribute('aria-hidden', 'true');
-    progress.append(document.createElement('span'));
-    document.body.append(progress);
+  // 在单选组与标签页中只保留一个 Tab 停靠点。
+  for (const group of document.querySelectorAll('[role="radiogroup"], [role="tablist"]')) {
+    for (const button of group.querySelectorAll('button')) {
+      button.tabIndex = button.classList.contains('is-active') ? 0 : -1;
+    }
+    group.addEventListener('keydown', (event) => {
+      const buttons = [...group.querySelectorAll('button:enabled')];
+      const index = buttons.indexOf(event.target);
+      if (index < 0) return;
+      let next;
+      switch (event.key) {
+        case 'ArrowDown':
+        case 'ArrowRight': next = (index + 1) % buttons.length; break;
+        case 'ArrowUp':
+        case 'ArrowLeft': next = (index + buttons.length - 1) % buttons.length; break;
+        case 'Home': next = 0; break;
+        case 'End': next = buttons.length - 1; break;
+        default: return;
+      }
+      event.preventDefault();
+      buttons[next].focus();
+      buttons[next].click();
+    });
   }
+  new ResizeObserver(fitStageFrame).observe($('stageCanvas'));
+  new ResizeObserver(fitResultFrame).observe($('resultCompare'));
+  let scheduled = false;
+  window.addEventListener('scroll', () => {
+    if (scheduled) return;
+    scheduled = true;
+    requestAnimationFrame(() => {
+      scheduled = false;
+      updateStep();
+    });
+  }, { passive: true });
+}
 
-  let ticking = false;
-  const updateProgress = () => {
-    const max = document.documentElement.scrollHeight - window.innerHeight;
-    const value = max > 0 ? Math.min(100, Math.max(0, (window.scrollY / max) * 100)) : 0;
-    progress.style.setProperty('--scroll-progress', value.toFixed(2));
-    ticking = false;
-  };
+function updateStep() {
+  const visible = (id) => !$(id).classList.contains('hidden');
+  const reached = (id) => visible(id) && $(id).getBoundingClientRect().top < window.innerHeight * .42;
+  const step = reached('generateSection') ? 4 : reached('recommendSection') ? 3 : visible('scoreSection') ? 2 : 1;
+  for (const button of document.querySelectorAll('.flow-step')) {
+    const active = Number(button.dataset.step) === step;
+    button.classList.toggle('is-active', active);
+    button.disabled = !visible(button.getAttribute('aria-controls'));
+    if (active) button.setAttribute('aria-current', 'step');
+    else button.removeAttribute('aria-current');
+  }
+}
 
-  const requestProgress = () => {
-    if (ticking) return;
-    ticking = true;
-    window.requestAnimationFrame(updateProgress);
-  };
+function updatePrivacy() {
+  const mode = $('localOnly');
+  $('privacyHint').textContent = mode.checked
+    ? (mode.disabled ? '未配置 AI 服务。' : '') + '只提交比例、评分和偏好，服务会保存分析与推荐。'
+    : '选图后自动分析。照片会传至本服务和硅基流动，用于 AI 推荐与试发型。';
+}
 
-  window.addEventListener('scroll', requestProgress, { passive: true });
-  window.addEventListener('resize', requestProgress, { passive: true });
-  window.requestAnimationFrame(updateProgress);
+function invalidateRecommendations() {
+  if (!state.analysis) return;
+  state.recommendRequest?.abort();
+  stopGeneration();
+  state.analysisId = null;
+  state.selected = null;
+  state.recommendations = [];
+  setHidden('recommendSection', true);
+  setHidden('generateSection', true);
+  $('showRecommendations').textContent = '更新发型推荐';
+  updateStep();
 }
 
 function bindEvents() {
@@ -159,22 +169,44 @@ function bindEvents() {
     }
   });
 
-  for (const target of [$('stageShell'), $('dropzone')]) {
-    target.addEventListener('dragover', (event) => {
+  const stage = $('stageShell');
+  stage.addEventListener('dragover', (event) => {
+    event.preventDefault();
+    stage.classList.add('is-dragover');
+  });
+  stage.addEventListener('dragleave', (event) => {
+    if (!stage.contains(event.relatedTarget)) stage.classList.remove('is-dragover');
+  });
+  stage.addEventListener('drop', (event) => {
+    event.preventDefault();
+    stage.classList.remove('is-dragover');
+    const file = event.dataTransfer?.files?.[0];
+    if (file) handleFile(file);
+  });
+  document.addEventListener('paste', (event) => {
+    if (document.querySelector('dialog[open]') || event.target.closest?.('input[type="text"], textarea, [contenteditable]')) return;
+    const file = [...(event.clipboardData?.files || [])].find((item) => item.type.startsWith('image/'));
+    if (file) {
       event.preventDefault();
-      $('dropzone').classList.add('is-dragover');
-    });
-    target.addEventListener('dragleave', () => $('dropzone').classList.remove('is-dragover'));
-    target.addEventListener('drop', (event) => {
-      event.preventDefault();
-      $('dropzone').classList.remove('is-dragover');
-      const file = event.dataTransfer?.files?.[0];
-      if (file) handleFile(file);
-    });
-  }
-
-  $('resetBtn').addEventListener('click', () => resetAll());
-  $('modelRetryBtn').addEventListener('click', () => initLandmarker(true));
+      handleFile(file);
+    }
+  });
+  $('localOnly').addEventListener('change', () => {
+    updatePrivacy();
+    invalidateRecommendations();
+  });
+  $('showRecommendations').addEventListener('click', () => {
+    if ($('recommendSection').hidden) requestRecommendation(state.session);
+    scrollToElement($('recommendSection'));
+  });
+  $('resetBtn').addEventListener('click', () => {
+    resetAll();
+    $('pickPhotoBtn').focus();
+  });
+  $('modelRetryBtn').addEventListener('click', () => {
+    clearUploadAlert();
+    state.modelTask = initLandmarker(true);
+  });
   $('cameraOpenBtn').addEventListener('click', openCamera);
 
   document.querySelectorAll('#genderOptions .gender-option').forEach((btn) => {
@@ -183,14 +215,16 @@ function bindEvents() {
         const active = b === btn;
         b.classList.toggle('is-active', active);
         b.setAttribute('aria-checked', String(active));
+        b.tabIndex = active ? 0 : -1;
       });
-      state.gender = btn.dataset.gender || '';
+      if (state.gender === btn.dataset.gender) return;
+      state.gender = btn.dataset.gender;
+      invalidateRecommendations();
     });
   });
 
   document.querySelectorAll('.view-tab').forEach((tab) => {
     tab.addEventListener('click', () => {
-      state.viewTouched = true;
       setView(tab.dataset.view);
     });
   });
@@ -205,9 +239,7 @@ function bindEvents() {
 
   $('recommendRetryBtn').addEventListener('click', () => requestRecommendation(state.session));
   $('retryBtn').addEventListener('click', retryGeneration);
-  $('regenBtn').addEventListener('click', () => {
-    if (state.selected) startGenerate(state.selected);
-  });
+  $('regenBtn').addEventListener('click', retryGeneration);
   $('genBackBtn').addEventListener('click', () => {
     scrollToElement($('recommendSection'));
   });
@@ -216,41 +248,7 @@ function bindEvents() {
     setSplit('resultFrame', event.target.value);
   });
 
-  $('accessForm').addEventListener('submit', (event) => {
-    event.preventDefault();
-    const value = $('accessInput').value.trim();
-    if (!value) {
-      $('accessError').textContent = '请输入访问口令。';
-      $('accessError').classList.remove('hidden');
-      $('accessInput').focus();
-      return;
-    }
-    closeAccessDialog(value);
-  });
-  $('accessCancel').addEventListener('click', () => closeAccessDialog(''));
-  $('accessDialog').addEventListener('cancel', (event) => {
-    event.preventDefault();
-    closeAccessDialog('');
-  });
-
-  $('historyOpenBtn').addEventListener('click', openHistory);
-  $('historyCloseBtn').addEventListener('click', closeHistory);
-  $('historyRefreshBtn').addEventListener('click', () => loadHistory(state.history.kind));
-  $('historyBackBtn').addEventListener('click', showHistoryList);
-  document.querySelectorAll('[data-history-kind]').forEach((tab) => {
-    tab.addEventListener('click', () => {
-      if (state.history.loading) return;
-      setHistoryKind(tab.dataset.historyKind);
-      loadHistory(tab.dataset.historyKind);
-    });
-  });
-  $('historyDialog').addEventListener('cancel', (event) => {
-    event.preventDefault();
-    closeHistory();
-  });
-  $('historyDialog').addEventListener('click', (event) => {
-    if (event.target === $('historyDialog')) closeHistory();
-  });
+  initHistory();
 
   $('cameraCloseBtn').addEventListener('click', closeCamera);
   $('cameraSwitchBtn').addEventListener('click', switchCamera);
@@ -325,12 +323,16 @@ function setModelStatus(kind, text) {
 
 async function loadHealth() {
   try {
-    const data = await apiGet('/api/health');
+    const data = await apiGet('/api/health', AbortSignal.timeout(4000));
     if (!data.apiKeyConfigured) {
-      showUploadAlert('服务端没有配置图像模型密钥，分析和推荐可能走本地兜底。');
+      $('localOnly').checked = true;
+      $('localOnly').disabled = true;
+      updatePrivacy();
     }
   } catch {
-    // 健康检查失败不阻塞前端；真正的接口调用会给出具体错误。
+    // 无法确认服务能力时，默认不发送照片。
+    $('localOnly').checked = true;
+    updatePrivacy();
   }
 }
 
@@ -343,251 +345,121 @@ async function loadHairstyles() {
   }
 }
 
-async function loadOptionalModules() {
-  const [enhance, segment] = await Promise.allSettled([
-    importIfPresent('/enhance.js'),
-    importIfPresent('/segment.js'),
-  ]);
-  if (enhance.status === 'fulfilled' && enhance.value) state.enhanceModule = enhance.value;
-  if (segment.status === 'fulfilled' && segment.value) state.segmentModule = segment.value;
-}
-
-/** 同组模块由其他同学维护，可能还没合并；探测失败时静默走本地兜底。 */
-async function importIfPresent(url) {
-  try {
-    const response = await fetch(url, { cache: 'no-store' });
-    if (!response.ok) return null;
-    return await import(url);
-  } catch {
-    return null;
-  }
-}
-
-/* =========================================================
-   File intake
-   ========================================================= */
-
 async function handleFile(file) {
-  if (state.busy) return;
   clearUploadAlert();
-
   if (!ACCEPTED_TYPES.has(file.type)) {
-    showUploadAlert('这张文件的格式不在支持范围内。请选择 JPG、PNG 或 WebP。');
+    showUploadAlert('请选择 JPG、PNG 或 WebP 照片。');
     return;
   }
-  if (file.size > MAX_FILE_BYTES) {
-    showUploadAlert('照片超过 10MB。请压缩后再试，或直接用摄像头拍一张。');
+  if (!file.size || file.size > MAX_FILE_BYTES) {
+    showUploadAlert('文件为空或超过 10 MB，请换一张照片。');
     return;
   }
-  if (!state.modelReady) {
-    showUploadAlert('人脸模型还在加载，等右上角变成「模型已就绪」再选照片。');
-    return;
-  }
-
-  const session = ++state.session;
-  state.busy = true;
-  $('pickPhotoBtn').disabled = true;
-  $('cameraOpenBtn').disabled = true;
-
+  resetAll();
+  const session = state.session;
+  state.processing = new AbortController();
+  const { signal } = state.processing;
+  setBusyState(true);
+  scrollToElement($('uploadSection'));
   try {
     const image = await loadImageFromFile(file);
-    if (image.naturalWidth < MIN_IMAGE_SIDE || image.naturalHeight < MIN_IMAGE_SIDE) {
-      throw new Error('照片分辨率太低了（短边至少 320px），换一张更清楚的吧。');
+    signal.throwIfAborted();
+    if (Math.min(image.naturalWidth, image.naturalHeight) < MIN_IMAGE_SIDE) {
+      throw new Error('照片短边至少需要 320 像素，请换一张更清晰的照片。');
     }
-
-    const originalCanvas = toCanvas(image);
-    if (session !== state.session) return;
-
-    resetAnalysisState();
-    state.originalCanvas = originalCanvas;
-    state.sourceCanvas = originalCanvas;
-    state.imageDataUrl = originalCanvas.toDataURL('image/jpeg', 0.9);
-    // 生成效果图用全构图原图：对齐图是 512×640 的脸部裁剪，
-    // 交给图像编辑模型会丢失头发与肩部上下文，出图构图也跟着变差。
-    state.genImageDataUrl = state.imageDataUrl;
+    const original = toCanvas(image);
+    state.originalCanvas = original;
+    state.sourceCanvas = original;
     showStage();
-    updateDetectInfo('正在增强与检测人脸…');
-    setBusyState(true);
-
-    // 先增强并对齐，再用增强图做关键点检测、分析和生成；对齐失败时自动退回原图。
-    // 用 MediaPipe 的 478 点先算一次五点在原图上的位置，喂给增强模块做对齐，
-    // 避免 enhance.js 内置低分辨率检测器把 roll 估反、把好照片转歪。
-    const seedResult = state.landmarker.detect(originalCanvas);
-    const seedFaces = seedResult.faceLandmarks || [];
-    const enhancement = await prepareEnhancement(originalCanvas, {
-      align: true,
-      mediaPipeLandmarks: seedFaces[0] || null,
-    });
-    if (session !== state.session) return;
-
-    let workingCanvas = originalCanvas;
-    if (enhancement?.canvas) {
-      workingCanvas = enhancement.canvas;
-      state.enhancement = enhancement;
-    }
-    state.sourceCanvas = workingCanvas;
-    state.imageDataUrl = workingCanvas.toDataURL('image/jpeg', 0.9);
-    state.originalCanvas = letterboxCanvas(originalCanvas, workingCanvas.width, workingCanvas.height);
-    showStage();
-
-    // 让浏览器先把照片画出来，再做同步的关键点检测。
+    updateDetectInfo(state.modelReady ? '正在检测人脸…' : '正在等待人脸模型…');
+    await state.modelTask;
+    signal.throwIfAborted();
+    if (!state.modelReady) throw new Error('模型加载失败。请点击上方重试，然后重新选图。');
     await nextFrame();
-    let result = state.landmarker.detect(workingCanvas);
-    let faces = result.faceLandmarks || [];
+    signal.throwIfAborted();
 
-    if (!faces.length && workingCanvas !== originalCanvas) {
-      // 对齐裁切太紧时可能检测不到脸，退回原图不阻断分析。
-      workingCanvas = originalCanvas;
-      state.sourceCanvas = originalCanvas;
-      state.originalCanvas = originalCanvas;
-      state.imageDataUrl = originalCanvas.toDataURL('image/jpeg', 0.9);
-      state.enhancement = null;
-      showStage();
-      result = state.landmarker.detect(originalCanvas);
-      faces = result.faceLandmarks || [];
+    const seed = state.landmarker.detect(original).faceLandmarks || [];
+    if (seed.length > 1) throw new Error('检测到多张人脸，请选择单人正面照。');
+    updateDetectInfo('正在增强照片…');
+    let enhancement;
+    try {
+      enhancement = await prepareEnhancement(original, seed[0], signal);
+    } catch (error) {
+      signal.throwIfAborted();
+      console.warn('[FaceFit] 增强失败，使用原图', error);
     }
-
-    if (session !== state.session) return;
-
-    if (faces.length === 0) {
-      updateDetectInfo('未检测到人脸');
-      showUploadAlert('没有找到清晰的正脸。请把脸放正、光线打亮，并让额头和下颌轮廓露出来。');
-      return;
-    }
-    if (faces.length > 1) {
-      updateDetectInfo('检测到多张人脸');
-      showUploadAlert('画面里有不止一张脸。请只保留一个人，或换一张单人照。');
-      return;
-    }
-
-    const landmarks = faces[0];
-    state.landmarks = landmarks;
-    state.analysis = analyzeLandmarks(landmarks, workingCanvas.width, workingCanvas.height);
-    drawOverlay(landmarks, workingCanvas.width, workingCanvas.height);
-    renderScore(state.analysis);
-    setStep(2);
-    updateDetectInfo(`已检测 478 个关键点 · ${workingCanvas.width}×${workingCanvas.height}`);
-    if (state.enhancement) renderEnhanced();
-
-    // 增强已经在上方完成；这里并行做分割和推荐，任何一个失败都不影响脸型报告。
-    const segmentationJob = prepareSegmentation(workingCanvas, landmarks).then((resultMask) => {
-      if (session !== state.session) return;
-      if (resultMask) {
-        state.masks = resultMask;
-        renderMask();
-        setViewTabEnabled('mask', true);
+    signal.throwIfAborted();
+    let faces = seed;
+    if (enhancement) {
+      faces = state.landmarker.detect(enhancement.canvas).faceLandmarks || [];
+      if (faces.length) {
+        state.enhancement = enhancement;
+        state.sourceCanvas = enhancement.canvas;
+      } else {
+        faces = seed;
       }
-    }).catch((error) => {
-      console.warn('[FaceFit] 分割失败', error);
-    });
+    }
+    if (!faces.length) throw new Error('未检测到清晰人脸。请正对镜头，露出额头和下颌。');
+    if (faces.length > 1) throw new Error('检测到多张人脸，请选择单人正面照。');
 
+    const working = state.sourceCanvas;
+    state.landmarks = faces[0];
+    state.analysis = analyzeLandmarks(faces[0], working.width, working.height);
+    drawOverlay(faces[0], working.width, working.height);
+    copyCanvas(working, $('previewCanvas'));
+    setViewTabEnabled('landmarks', true);
+    setViewTabEnabled('mask', true);
+    if (state.enhancement) renderEnhanced();
+    setView('landmarks');
+    renderScore(state.analysis);
+    updateDetectInfo(`已定位 ${faces[0].length} 个关键点`);
+    updateStep();
     requestRecommendation(session);
-
-    await Promise.allSettled([segmentationJob]);
-    if (session === state.session) {
-      setHidden('scoreSection', false);
-      $('scoreSection').scrollIntoView({
-        behavior: prefersReducedMotion() ? 'auto' : 'smooth',
-        block: 'start',
-      });
-    }
   } catch (error) {
-    console.error('[FaceFit] 照片处理失败', error);
-    showUploadAlert(error.message || '这张照片没有处理成功，请换一张再试。');
-    updateDetectInfo('处理中断');
+    if (signal.aborted) return;
+    showUploadAlert(error.message || '照片处理失败，请重新选图。');
+    updateDetectInfo('请重新选择照片');
   } finally {
-    if (session === state.session) {
-      state.busy = false;
-      $('pickPhotoBtn').disabled = false;
-      $('cameraOpenBtn').disabled = false;
-      setBusyState(false);
-    }
+    if (!signal.aborted) setBusyState(false);
   }
 }
 
 function showStage() {
-  if (!state.sourceCanvas) return;
   setHidden('dropzone', true);
   setHidden('previewWrap', false);
   $('stageShell').classList.add('is-live');
-  copyCanvas(state.sourceCanvas, $('previewCanvas'));
-  if (state.originalCanvas) copyCanvas(state.originalCanvas, $('originalCanvas'));
-  $('canvasFrame').style.setProperty('--split', '50');
-  $('compareRange').value = '50';
+  copyCanvas(state.originalCanvas, $('previewCanvas'));
+  setSplit('canvasFrame', 50);
   fitStageFrame();
 }
 
-function letterboxCanvas(source, width, height) {
-  const canvas = document.createElement('canvas');
-  canvas.width = width;
-  canvas.height = height;
-  const context = canvas.getContext('2d');
-  context.fillStyle = '#0b0908';
-  context.fillRect(0, 0, width, height);
-  const scale = Math.min(width / source.width, height / source.height);
-  const drawWidth = source.width * scale;
-  const drawHeight = source.height * scale;
-  context.drawImage(source, (width - drawWidth) / 2, (height - drawHeight) / 2, drawWidth, drawHeight);
-  return canvas;
-}
-
-function setBusyState(isBusy) {
-  $('stageShell').setAttribute('aria-busy', String(isBusy));
+function setBusyState(busy) {
+  $('stageShell').setAttribute('aria-busy', String(busy));
 }
 
 function resetAll() {
-  state.session += 1;
-  state.busy = false;
-  stopCamera();
+  state.session++;
+  state.processing?.abort();
+  state.recommendRequest?.abort();
+  state.recommendRequest = null;
   stopGeneration();
-  resetAnalysisState();
-  state.sourceCanvas = null;
-  state.originalCanvas = null;
-  state.imageDataUrl = '';
-  state.genImageDataUrl = '';
-  state.landmarks = null;
-  state.analysis = null;
-  state.analysisId = null;
-  state.enhancement = null;
-  state.masks = null;
-  state.viewTouched = false;
-
-  setHidden('scoreSection', true);
-  setHidden('recommendSection', true);
-  setHidden('generateSection', true);
-  setHidden('previewWrap', true);
-  setHidden('dropzone', false);
+  Object.assign(state, {
+    sourceCanvas: null, originalCanvas: null, imageDataUrl: '', genImageDataUrl: '',
+    landmarks: null, analysis: null, analysisId: null, enhancement: null, masks: null,
+    selected: null, recommendations: [], segmentationStarted: false, localPreview: false,
+  });
+  for (const id of ['scoreSection', 'recommendSection', 'generateSection', 'previewWrap', 'showRecommendations']) setHidden(id, true);
+  for (const id of ['intro', 'dropzone', 'pickPhotoBtn', 'fileHint']) setHidden(id, false);
   $('stageShell').classList.remove('is-live');
-  $('compareRange').value = '50';
-  $('compareRange').closest('.canvas-frame')?.style.setProperty('--split', '50');
-  clearUploadAlert();
-  setStep(1);
+  $('scoreDetails').open = false;
+  $('recList').replaceChildren();
+  for (const canvas of $('canvasFrame').querySelectorAll('canvas')) canvas.width = canvas.height = 1;
   setView('original');
+  for (const view of ['landmarks', 'mask', 'compare']) setViewTabEnabled(view, false);
+  clearUploadAlert();
+  updateStep();
   updateDetectInfo('等待照片');
   setBusyState(false);
-  $('pickPhotoBtn').disabled = false;
-  $('cameraOpenBtn').disabled = false;
-}
-
-function resetAnalysisState() {
-  state.analysis = null;
-  state.analysisId = null;
-  state.recommendations = [];
-  state.selected = null;
-  state.selectedIndex = -1;
-  state.enhancement = null;
-  state.masks = null;
-  state.viewTouched = false;
-
-  setHidden('scoreSection', true);
-  setHidden('recommendSection', true);
-  setHidden('generateSection', true);
-  setHidden('enhanceMeta', true);
-  setHidden('maskControls', true);
-  setViewTabEnabled('compare', false);
-  setViewTabEnabled('mask', false);
-  setView('original');
-  stopGeneration();
 }
 
 /* =========================================================
@@ -632,93 +504,10 @@ function copyCanvas(source, target) {
   context.drawImage(source, 0, 0);
 }
 
-function cloneCanvas(source) {
-  const canvas = document.createElement('canvas');
-  canvas.width = source.width;
-  canvas.height = source.height;
-  canvas.getContext('2d').drawImage(source, 0, 0);
-  return canvas;
-}
-
-function canvasFromAny(source, width, height) {
-  return new Promise((resolve) => {
-    if (!source) return resolve(null);
-
-    // 分割模块返回 Uint8Array 掩膜（0 背景 / 255 前景），转成带 alpha 的画布。
-    if (ArrayBuffer.isView(source) && source.length === width * height) {
-      const canvas = document.createElement('canvas');
-      canvas.width = width;
-      canvas.height = height;
-      const context = canvas.getContext('2d');
-      const imageData = new ImageData(width, height);
-      for (let i = 0; i < source.length; i += 1) {
-        const value = source[i];
-        imageData.data[i * 4] = 255;
-        imageData.data[i * 4 + 1] = 255;
-        imageData.data[i * 4 + 2] = 255;
-        imageData.data[i * 4 + 3] = value;
-      }
-      context.putImageData(imageData, 0, 0);
-      return resolve(canvas);
-    }
-
-    if (source instanceof HTMLCanvasElement) {
-      const canvas = document.createElement('canvas');
-      canvas.width = width;
-      canvas.height = height;
-      const context = canvas.getContext('2d');
-      context.drawImage(source, 0, 0, width, height);
-      return resolve(canvas);
-    }
-
-    if (source instanceof ImageData) {
-      const canvas = document.createElement('canvas');
-      canvas.width = width;
-      canvas.height = height;
-      const context = canvas.getContext('2d');
-      if (source.width !== width || source.height !== height) {
-        const temp = document.createElement('canvas');
-        temp.width = source.width;
-        temp.height = source.height;
-        temp.getContext('2d').putImageData(source, 0, 0);
-        context.drawImage(temp, 0, 0, width, height);
-      } else {
-        context.putImageData(source, 0, 0);
-      }
-      return resolve(canvas);
-    }
-
-    if (source instanceof ImageBitmap) {
-      const canvas = document.createElement('canvas');
-      canvas.width = width;
-      canvas.height = height;
-      canvas.getContext('2d').drawImage(source, 0, 0, width, height);
-      return resolve(canvas);
-    }
-
-    if (source instanceof HTMLImageElement || typeof source === 'string') {
-      const image = source instanceof HTMLImageElement ? source : new Image();
-      const finish = () => {
-        const canvas = document.createElement('canvas');
-        canvas.width = width;
-        canvas.height = height;
-        canvas.getContext('2d').drawImage(image, 0, 0, width, height);
-        resolve(canvas);
-      };
-      if (source instanceof HTMLImageElement && image.complete) return finish();
-      image.onload = finish;
-      image.onerror = () => resolve(null);
-      if (typeof source === 'string') image.src = source;
-      return;
-    }
-
-    resolve(null);
-  });
-}
-
 function fitStageFrame() {
   if ($('previewWrap').hidden || !state.sourceCanvas) return;
-  fitFrame($('stageCanvas'), $('canvasFrame'), state.sourceCanvas.width, state.sourceCanvas.height);
+  const source = state.view === 'original' ? state.originalCanvas : state.sourceCanvas;
+  fitFrame($('stageCanvas'), $('canvasFrame'), source.width, source.height);
 }
 
 function fitResultFrame() {
@@ -726,7 +515,7 @@ function fitResultFrame() {
   const image = $('genImage');
   const width = image.naturalWidth || 4;
   const height = image.naturalHeight || 5;
-  fitFrame($('resultCompare'), $('resultFrame'), width, height, { bottom: 118, x: 44, top: 24 });
+  fitFrame($('resultCompare'), $('resultFrame'), width, height);
 }
 
 function fitFrame(container, frame, width, height, padding = {}) {
@@ -745,105 +534,52 @@ function fitFrame(container, frame, width, height, padding = {}) {
    Score report
    ========================================================= */
 
-function renderScore(analysis) {
-  const { metrics, shape, score } = analysis;
+function renderScore({ metrics, shape, score }) {
+  for (const id of ['intro', 'pickPhotoBtn', 'fileHint']) setHidden(id, true);
   setHidden('scoreSection', false);
-
+  setHidden('showRecommendations', false);
   $('scoreValue').textContent = String(score.total);
-  $('scoreLevel').textContent = score.level;
   $('shapeName').textContent = shape.name;
-  $('shapeConfidence').textContent = `匹配度 ${shape.confidence}% · 次选 ${shape.runnerUp.name} ${shape.runnerUp.score}%`;
+  $('shapeConfidence').textContent = `匹配度 ${shape.confidence}%`;
   $('shapeDesc').textContent = shape.desc;
-
-  const otherShapes = Object.entries(shape.scores)
+  $('altShapes').textContent = '相近脸型  ' + Object.entries(shape.scores)
     .filter(([key]) => key !== shape.type)
     .sort((a, b) => b[1] - a[1])
-    .slice(0, 2);
+    .slice(0, 2)
+    .map(([key, value]) => `${FACE_TYPES[key].name} ${value}%`)
+    .join(' · ');
+  const circumference = 2 * Math.PI * 64;
+  $('ringFg').style.strokeDasharray = `${(score.total / 100) * circumference} ${circumference}`;
 
-  $('altShapes').replaceChildren();
-  for (const [key, value] of otherShapes) {
-    const chip = document.createElement('span');
-    chip.className = 'alt-chip';
-    chip.textContent = `${FACE_TYPES[key]?.name || key} `;
-    const strong = document.createElement('b');
-    strong.textContent = `${value}%`;
-    chip.append(strong);
-    $('altShapes').append(chip);
-  }
-
-  const circle = $('ringFg');
-  const circumference = 2 * Math.PI * 54;
-  circle.style.strokeDasharray = `${(score.total / 100) * circumference} ${circumference}`;
-
-  const metricDefs = [
-    { key: 'lengthWidthRatio', label: '脸长宽比', ideal: '1.30 – 1.45', min: 0.95, max: 1.85, format: (v) => v.toFixed(2) },
-    { key: 'jawCheekRatio', label: '下颌 / 颧骨', ideal: '0.74 – 0.86', min: 0.55, max: 1.05, format: (v) => v.toFixed(2) },
-    { key: 'foreheadCheekRatio', label: '额头 / 颧骨', ideal: '0.88 – 1.00', min: 0.65, max: 1.12, format: (v) => v.toFixed(2) },
-    { key: 'jawAngle', label: '下颌角', unit: '°', ideal: '125 – 148', min: 90, max: 180, format: (v) => v.toFixed(1) },
-    { key: 'symmetry', label: '左右对称度', ideal: '0.93 – 1.00', min: 0.78, max: 1, format: (v) => `${Math.round(v * 100)}%` },
-    { key: 'lowerFaceRatio', label: '中下面部 / 颧骨', ideal: '参考值', min: 0.4, max: 1.1, format: (v) => v.toFixed(2) },
+  const values = [
+    ['脸长宽比', metrics.lengthWidthRatio.toFixed(2)],
+    ['下颌宽 / 颧宽', metrics.jawCheekRatio.toFixed(2)],
+    ['额宽 / 颧宽', metrics.foreheadCheekRatio.toFixed(2)],
+    ['下颌角', metrics.jawAngle.toFixed(1) + '°'],
+    ['左右对称度', Math.round(metrics.symmetry * 100) + '%'],
+    ['中下脸高 / 颧宽', metrics.lowerFaceRatio.toFixed(2)],
   ];
-
-  const metricsGrid = $('metricsGrid');
-  metricsGrid.replaceChildren();
-
-  for (const def of metricDefs) {
-    const value = Number(metrics[def.key]);
+  $('metricsGrid').replaceChildren(...values.map(([label, value]) => {
     const item = document.createElement('div');
     item.className = 'metric';
-
-    const top = document.createElement('div');
-    top.className = 'metric-top';
-    const label = document.createElement('span');
-    label.className = 'metric-label';
-    label.textContent = def.label;
-
-    const metricValue = document.createElement('span');
-    metricValue.className = 'metric-value';
-    metricValue.textContent = def.format(value);
-    if (def.unit) {
-      const unit = document.createElement('small');
-      unit.textContent = def.unit;
-      metricValue.append(unit);
-    }
-    top.append(label, metricValue);
-
-    const foot = document.createElement('div');
-    foot.className = 'metric-foot';
-    const ideal = document.createElement('span');
-    ideal.textContent = `理想 ${def.ideal}`;
-    const weight = document.createElement('span');
-    weight.textContent = `${score.breakdown.find((b) => b.key === def.key)?.weight ?? '—'} 分权重`;
-    foot.append(ideal, weight);
-
-    const bar = document.createElement('div');
-    bar.className = 'metric-bar';
-    const fill = document.createElement('span');
-    const percent = Math.max(3, Math.min(100, ((value - def.min) / (def.max - def.min)) * 100));
-    fill.style.width = `${percent}%`;
-    bar.append(fill);
-
-    item.append(top, foot, bar);
-    metricsGrid.append(item);
-  }
-
-  const breakdown = $('breakdown');
-  breakdown.replaceChildren();
-  for (const item of score.breakdown) {
+    const name = document.createElement('span');
+    name.className = 'metric-label';
+    name.textContent = label;
+    const reading = document.createElement('span');
+    reading.className = 'metric-value';
+    reading.textContent = value;
+    item.append(name, reading);
+    return item;
+  }));
+  $('breakdown').replaceChildren(...score.breakdown.map((item) => {
     const row = document.createElement('li');
-    const label = document.createElement('span');
-    label.textContent = item.label;
-    const bar = document.createElement('span');
-    bar.className = 'bar';
-    const fill = document.createElement('span');
-    fill.style.width = `${Math.min(100, (item.score / item.weight) * 100)}%`;
-    bar.append(fill);
     const value = document.createElement('b');
-    value.textContent = `${item.score}/${item.weight}`;
-    row.append(label, bar, value);
-    row.title = item.comment;
-    breakdown.append(row);
-  }
+    value.textContent = `${item.score}/${item.weight} 分`;
+    const detail = document.createElement('small');
+    detail.textContent = `参考范围 ${item.ideal}${item.unit} · ${item.comment}`;
+    row.append(item.label, value, detail);
+    return row;
+  }));
 }
 
 /* =========================================================
@@ -853,7 +589,13 @@ function renderScore(analysis) {
 async function requestRecommendation(session) {
   if (!state.analysis || session !== state.session) return;
 
+  state.recommendRequest?.abort();
+  state.recommendRequest = new AbortController();
+  const { signal } = state.recommendRequest;
+  $('showRecommendations').textContent = '查看发型推荐 ↓';
   setHidden('recommendSection', false);
+  setHidden('avoidBlock', true);
+  updateStep();
   $('recommendError').classList.add('hidden');
   $('recLoading').classList.remove('hidden');
   $('recList').replaceChildren();
@@ -861,21 +603,27 @@ async function requestRecommendation(session) {
   $('recDescription').textContent = '';
 
   try {
+    await state.healthTask;
+    signal.throwIfAborted();
+    const localOnly = $('localOnly').checked;
+    if (!localOnly) state.imageDataUrl ||= state.sourceCanvas.toDataURL('image/jpeg', .9);
     const data = await apiPost('/api/analyze', {
       metrics: state.analysis.metrics,
       shape: state.analysis.shape,
       score: state.analysis.score,
-      image: state.imageDataUrl,
+      image: localOnly ? null : state.imageDataUrl,
+      localOnly,
       gender: state.gender,
-    });
+    }, signal);
 
-    if (session !== state.session) return;
+    if (signal.aborted) return;
+    state.localPreview = localOnly || data.localPreview;
     state.analysisId = data.analysisId;
     state.recommendations = Array.isArray(data.recommendations) ? data.recommendations : [];
     renderRecommendations(data);
+    $('showRecommendations').textContent = `查看 ${state.recommendations.length} 款推荐 ↓`;
   } catch (error) {
-    if (session !== state.session) return;
-    console.error('[FaceFit] 推荐请求失败', error);
+    if (signal.aborted) return;
     $('recLoading').classList.add('hidden');
     $('recommendError').classList.remove('hidden');
     $('recommendErrorText').textContent = error.message || '推荐没有拿到。';
@@ -885,13 +633,16 @@ async function requestRecommendation(session) {
 function renderRecommendations(data) {
   $('recLoading').classList.add('hidden');
   $('recommendError').classList.add('hidden');
-  $('recDescription').textContent = data.description || `根据${state.analysis.shape.name}的比例特征，挑了几款更顺眼的轮廓。`;
+  $('recDescription').textContent = data.description || '';
 
   const meta = $('recMeta');
   meta.replaceChildren();
   meta.append(makeBadge(`脸型 · ${state.analysis.shape.name}`, 'badge-accent'));
   meta.append(makeBadge(`推荐 ${state.recommendations.length} 款`));
-  meta.append(makeBadge(data.source === 'llm' ? '大模型选型' : '本地规则兜底'));
+  meta.append(makeBadge(data.source === 'llm' ? 'AI 推荐' : '发型库推荐'));
+  $('recommendSection').querySelector('.section-note').textContent = state.localPreview
+    ? '选择发型，在本机预览轮廓。'
+    : '选择发型后，将上传原图生成 AI 效果图。';
 
   if (data.crossCheck?.faceType) {
     meta.append(makeBadge(`视觉复核 · ${FACE_TYPES[data.crossCheck.faceType]?.name || data.crossCheck.faceType}`));
@@ -912,11 +663,6 @@ function renderRecommendations(data) {
     const rank = document.createElement('div');
     rank.className = 'rec-rank';
     rank.append(document.createTextNode(String(index + 1).padStart(2, '0')));
-    const fit = document.createElement('span');
-    fit.className = 'rec-fit';
-    fit.textContent = `适配 ${state.analysis.shape.name}`;
-    rank.append(fit);
-
     const title = document.createElement('h3');
     title.textContent = rec.name;
 
@@ -944,7 +690,7 @@ function renderRecommendations(data) {
 
     const styling = document.createElement('p');
     styling.className = 'rec-styling';
-    styling.textContent = rec.styling ? `打理：${rec.styling}` : '';
+    styling.textContent = rec.styling ? `打理建议 · ${rec.styling}` : '';
 
     const cta = document.createElement('div');
     cta.className = 'rec-cta';
@@ -973,7 +719,7 @@ function renderRecommendations(data) {
     $('avoidList').append(li);
   }
 
-  setStep(3);
+  updateStep();
 }
 
 function makeBadge(text, className = '') {
@@ -984,8 +730,10 @@ function makeBadge(text, className = '') {
 }
 
 function selectRecommendation(rec, index) {
-  state.selected = rec;
-  state.selectedIndex = index;
+  if (generationBusy()) {
+    scrollToElement($('generateSection'));
+    return;
+  }
   document.querySelectorAll('.rec-card').forEach((card, cardIndex) => {
     card.classList.toggle('is-selected', cardIndex === index);
   });
@@ -996,156 +744,48 @@ function selectRecommendation(rec, index) {
    Enhancement adapter
    ========================================================= */
 
-async function prepareEnhancement(canvas, options = {}) {
-  const width = canvas.width;
-  const height = canvas.height;
-
-  // 组员模块 public/enhance.js 是 IIFE，挂 window.FaceEnhance，不是 ES module。
-  // dynamic import 只负责执行脚本并让它挂上全局；真正调用走全局 API。
-  if (!globalThis.FaceEnhance && !state.enhanceModule) {
-    state.enhanceModule = await importIfPresent('/enhance.js');
-  }
-  const faceEnhance = globalThis.FaceEnhance;
-  if (faceEnhance && typeof faceEnhance.enhance === 'function'
-    && typeof faceEnhance.fromImage === 'function'
-    && typeof faceEnhance.toCanvas === 'function') {
-    try {
-      const surface = faceEnhance.fromImage(canvas);
-      const fivePoint = options.landmarks
-        || (options.mediaPipeLandmarks && typeof faceEnhance.landmarksFromMediaPipe === 'function'
-          ? faceEnhance.landmarksFromMediaPipe(options.mediaPipeLandmarks, width, height)
-          : null);
-      const result = faceEnhance.enhance(surface, {
-        preset: 'auto',
-        align: options.align !== false,
-        landmarks: fivePoint,
-      });
-      const enhanced = faceEnhance.toCanvas(result.surface);
-      return {
-        canvas: enhanced,
-        steps: (result.steps || []).map((step) => ({
-          label: step.label || step.id || '增强算子',
-          value: step.note || (Number.isFinite(step.ms) && step.ms > 0 ? `${Math.round(step.ms)}ms` : ''),
-          reason: step.note || '',
-        })),
-        source: 'module',
-        meta: result.stats || null,
-      };
-    } catch (error) {
-      console.warn('[FaceFit] enhance.js 调用失败，使用浏览器预览。', error);
-    }
-  }
-
-  const moduleFunction = state.enhanceModule?.enhanceCanvas
-    || state.enhanceModule?.enhanceImage
-    || state.enhanceModule?.default;
-
-  if (typeof moduleFunction === 'function') {
-    try {
-      const result = await moduleFunction(cloneCanvas(canvas));
-      const output = result?.canvas || result?.image || result;
-      const normalized = await canvasFromAny(output, width, height);
-      if (normalized) {
-        return {
-          canvas: normalized,
-          steps: Array.isArray(result?.steps) ? result.steps : [],
-          source: 'module',
-        };
-      }
-    } catch (error) {
-      console.warn('[FaceFit] enhance.js 调用失败，使用浏览器预览。', error);
-    }
-  }
-
-  return {
-    canvas: previewEnhance(canvas),
-    steps: [
-      { label: '对比度', value: '+6%' },
-      { label: '饱和度', value: '+4%' },
-      { label: '亮度', value: '+2%' },
-    ],
-    source: 'preview',
-  };
-}
-
-function previewEnhance(canvas) {
-  const output = document.createElement('canvas');
-  output.width = canvas.width;
-  output.height = canvas.height;
-  const context = output.getContext('2d');
-  context.filter = 'contrast(1.06) saturate(1.04) brightness(1.02)';
-  context.drawImage(canvas, 0, 0);
-  context.filter = 'none';
-  return output;
-}
-
 function renderEnhanced() {
   const enhancement = state.enhancement;
   if (!enhancement) return;
 
+  copyCanvas(enhancement.before, $('originalCanvas'));
   copyCanvas(enhancement.canvas, $('enhancedCanvas'));
   setViewTabEnabled('compare', true);
 
-  setHidden('enhanceMeta', false);
-  $('enhanceState').textContent = `增强链路 · ${enhancement.steps.length || 1} 个算子`;
-  $('enhanceSource').textContent = enhancement.source === 'module' ? '本地增强模块' : '浏览器预览';
+  $('enhanceState').textContent = `图像增强 · ${enhancement.steps.length} 步`;
+  $('enhanceSource').textContent = '本机处理';
 
   const steps = $('enhanceSteps');
   steps.replaceChildren();
-  const list = enhancement.steps.length ? enhancement.steps : ['已生成增强图'];
-  for (const step of list) {
+  for (const step of enhancement.steps) {
     const li = document.createElement('li');
-    if (typeof step === 'string') {
-      li.textContent = step;
-    } else {
-      li.textContent = [step.label, step.value].filter(Boolean).join(' · ') || '增强算子';
-      if (step.reason) li.title = step.reason;
-    }
+    li.textContent = [step.label, step.value].filter(Boolean).join(' · ');
     steps.append(li);
   }
-
-  if (!state.viewTouched) setView('compare');
 }
 
-/* =========================================================
-   Segmentation adapter
-   ========================================================= */
-
-async function prepareSegmentation(canvas, landmarks) {
-  const width = canvas.width;
-  const height = canvas.height;
-
-  const moduleFunction = state.segmentModule?.segmentHair
-    || state.segmentModule?.segment
-    || state.segmentModule?.default;
-
-  if (typeof moduleFunction === 'function') {
-    try {
-      const result = await moduleFunction(cloneCanvas(canvas));
-      const hair = await canvasFromAny(result?.hair || result?.hairMask || result?.hair_masks, width, height);
-      const face = await canvasFromAny(result?.face || result?.faceMask || result?.face_mask, width, height);
-      if (hair || face) {
-        return {
-          hair: hair ? await tintMask(hair, '#E0A24B') : null,
-          face: face ? await tintMask(face, '#67B9AE') : null,
-          hairMask: hair || null,
-          faceMask: face || null,
-          source: 'module',
-        };
-      }
-    } catch (error) {
-      console.warn('[FaceFit] segment.js 调用失败，使用关键点近似。', error);
-    }
+/** 点击分割时立即显示近似结果，联网模型就绪后再替换。 */
+function showMasks() {
+  const { sourceCanvas, landmarks, session } = state;
+  const { width, height } = sourceCanvas;
+  if (!state.masks) {
+    const { hair, face } = approximateMasks(landmarks, width, height);
+    state.masks = { hair: maskCanvas(hair, width, height, '#e0a24b'), face: maskCanvas(face, width, height, '#67b9ae'), source: 'approx' };
   }
-
-  const approximate = approximateMasks(landmarks, width, height);
-  return {
-    hair: await tintMask(approximate.hair, '#E0A24B'),
-    face: await tintMask(approximate.face, '#67B9AE'),
-    hairMask: approximate.hair,
-    faceMask: approximate.face,
-    source: 'approx',
-  };
+  renderMask();
+  if (state.segmentationStarted) return;
+  state.segmentationStarted = true;
+  import('./segment.js').then(({ segmentHair }) => segmentHair(sourceCanvas)).then(({ hairMask, faceMask }) => {
+    if (session !== state.session) return;
+    state.masks = {
+      hair: maskCanvas(hairMask, width, height, '#e0a24b'),
+      face: maskCanvas(faceMask, width, height, '#67b9ae'),
+      source: 'module',
+    };
+    if (state.view === 'mask') renderMask();
+  }).catch(() => {
+    if (session === state.session) state.segmentationStarted = false;
+  });
 }
 
 function approximateMasks(landmarks, width, height) {
@@ -1198,59 +838,6 @@ function drawPolygon(context, points) {
     else context.lineTo(point.x, point.y);
   });
   context.closePath();
-}
-
-async function tintMask(source, color) {
-  const width = source.width;
-  const height = source.height;
-  const input = document.createElement('canvas');
-  input.width = width;
-  input.height = height;
-  const inputContext = input.getContext('2d');
-  inputContext.drawImage(source, 0, 0, width, height);
-
-  const imageData = inputContext.getImageData(0, 0, width, height);
-  const data = imageData.data;
-  let alphaMin = 255;
-  let alphaMax = 0;
-  let lumMin = 255;
-  let lumMax = 0;
-
-  for (let i = 0; i < data.length; i += 4 * 37) {
-    const alpha = data[i + 3];
-    const lum = (data[i] + data[i + 1] + data[i + 2]) / 3;
-    alphaMin = Math.min(alphaMin, alpha);
-    alphaMax = Math.max(alphaMax, alpha);
-    lumMin = Math.min(lumMin, lum);
-    lumMax = Math.max(lumMax, lum);
-  }
-
-  const useAlpha = alphaMax - alphaMin > 18;
-  const useLuminance = !useAlpha && lumMax - lumMin > 18;
-  const rgb = hexToRgb(color);
-
-  for (let i = 0; i < data.length; i += 4) {
-    let alpha;
-    if (useAlpha) alpha = data[i + 3];
-    else if (useLuminance) alpha = (data[i] + data[i + 1] + data[i + 2]) / 3;
-    else alpha = lumMax > 160 ? 255 : 0;
-    data[i] = rgb.r;
-    data[i + 1] = rgb.g;
-    data[i + 2] = rgb.b;
-    data[i + 3] = alpha;
-  }
-
-  inputContext.putImageData(imageData, 0, 0);
-  return input;
-}
-
-function hexToRgb(hex) {
-  const normalized = hex.replace('#', '');
-  return {
-    r: parseInt(normalized.slice(0, 2), 16),
-    g: parseInt(normalized.slice(2, 4), 16),
-    b: parseInt(normalized.slice(4, 6), 16),
-  };
 }
 
 function renderMask() {
@@ -1315,7 +902,11 @@ function drawOverlay(landmarks, width, height) {
 function setView(view) {
   if (!view) return;
   if (view === 'compare' && !state.enhancement) return;
-  if (view === 'mask' && !state.masks) return;
+  if ((view === 'mask' || view === 'landmarks') && !state.landmarks) return;
+  if (view === 'mask') showMasks();
+  if (state.sourceCanvas && (view === 'original' || state.view === 'original')) {
+    copyCanvas(view === 'original' ? state.originalCanvas : state.sourceCanvas, $('previewCanvas'));
+  }
 
   if (['original', 'compare', 'landmarks', 'mask'].includes(view)) {
     state.view = view;
@@ -1325,6 +916,7 @@ function setView(view) {
     const active = tab.dataset.view === view;
     tab.classList.toggle('is-active', active);
     tab.setAttribute('aria-selected', String(active));
+    tab.tabIndex = active ? 0 : -1;
   });
 
   const showCompare = view === 'compare';
@@ -1341,6 +933,7 @@ function setView(view) {
 
   setHidden('enhanceMeta', !(showCompare && state.enhancement));
   setHidden('maskControls', !(view === 'mask' && state.masks));
+  fitStageFrame();
 }
 
 function setViewTabEnabled(view, enabled) {
@@ -1359,15 +952,6 @@ function setSplit(frameId, value) {
   if (range && Number(range.value) !== split) range.value = String(split);
 }
 
-function setStep(step) {
-  document.querySelectorAll('.flow-step').forEach((item) => {
-    const index = Number(item.dataset.step);
-    item.classList.toggle('is-done', index < step);
-    item.classList.toggle('is-active', index === step);
-  });
-  $('flowFill').style.width = `${((step - 1) / 3) * 100}%`;
-}
-
 function updateDetectInfo(text) {
   $('detectInfo').textContent = text;
 }
@@ -1376,31 +960,43 @@ function updateDetectInfo(text) {
    Generation
    ========================================================= */
 
+function generationBusy() {
+  return ['submit', 'queued', 'running'].includes(state.gen.phase);
+}
+
+function lockGeneration(locked) {
+  for (const card of $('recList').children) card.setAttribute('aria-disabled', String(locked));
+  $('retryBtn').disabled = locked;
+  $('regenBtn').disabled = locked;
+}
+
 async function startGenerate(rec) {
-  const genImage = state.genImageDataUrl || state.imageDataUrl;
-  if (!genImage || !state.analysis) {
-    showUploadAlert('还没有可用的照片，先上传一张。');
+  if (generationBusy() || !state.analysis || !state.originalCanvas) return;
+  const token = ++state.gen.token;
+  resetGenerationUI();
+  state.selected = rec;
+  setHidden('generateSection', false);
+  updateStep();
+  $('generateTitle').textContent = rec.name;
+  $('genStage').classList.add('has-photo');
+  state.imageDataUrl ||= state.sourceCanvas.toDataURL('image/jpeg', .9);
+  if (state.localPreview) {
+    $('genBackdrop').src = state.imageDataUrl;
+    renderFallbackResult(buildLocalFallback(rec));
+    scrollToElement($('generateSection'));
     return;
   }
-
-  state.selected = rec;
-  state.gen.payload = {
+  lockGeneration(true);
+  state.gen.phase = 'submit';
+  const genImage = state.genImageDataUrl ||= state.originalCanvas.toDataURL('image/jpeg', .9);
+  const payload = {
     analysisId: state.analysisId,
     image: genImage,
     hairstyleName: rec.name,
     hairstylePrompt: rec.prompt || rec.name,
     shapeName: state.analysis.shape.name,
   };
-  state.gen.rec = rec;
-  state.gen.token += 1;
-  const token = state.gen.token;
-
-  setHidden('generateSection', false);
-  resetGenerationUI();
-
-  $('genStage').classList.add('has-photo');
   $('genBackdrop').src = genImage;
-  setHidden('genPlaceholder', true);
   setHidden('genProcessing', false);
   setHidden('genError', true);
   $('genStatus').textContent = '提交任务';
@@ -1409,11 +1005,10 @@ async function startGenerate(rec) {
   setGenProgress(3);
   $('genElapsed').textContent = '00:00';
   $('genEstimate').textContent = '预计 40–120 秒';
-  setStep(4);
   scrollToElement($('generateSection'));
 
   try {
-    const data = await apiPost('/api/generate', state.gen.payload);
+    const data = await apiPost('/api/generate', payload);
     if (token !== state.gen.token) return;
     beginTask(data);
   } catch (error) {
@@ -1424,25 +1019,15 @@ async function startGenerate(rec) {
 
 function beginTask(data) {
   state.gen.taskId = data.taskId;
-  state.gen.phase = data.status || 'queued';
   state.gen.startedAt = Date.now();
   state.gen.networkErrors = 0;
-  state.gen.realProgress = true;
-  state.gen.queuePosition = data.queuePosition ?? null;
-  state.gen.progress = Number.isFinite(Number(data.progress)) ? Number(data.progress) : 0;
-  setGenPhase('queue');
-  $('genStatus').textContent = state.gen.queuePosition ? `排队中 · 第 ${state.gen.queuePosition} 位` : '排队中';
-  $('genStage').dataset.phase = 'queued';
-  setGenProgress(state.gen.progress);
-  startGenTicker();
-  schedulePoll(900);
-}
-
-function startGenTicker() {
-  stopGenTicker();
+  applyTaskProgress(data);
   state.gen.tickTimer = window.setInterval(() => {
-    updateEstimatedProgress();
-  }, 500);
+    const elapsed = (Date.now() - state.gen.startedAt) / 1000;
+    $('genElapsed').textContent = formatElapsed(elapsed);
+    if (elapsed > 95) $('genEstimate').textContent = '仍在处理，可稍后查看历史记录';
+  }, 1000);
+  schedulePoll(data.pollAfterMs || 900);
 }
 
 function stopGenTicker() {
@@ -1452,337 +1037,98 @@ function stopGenTicker() {
   }
 }
 
-function updateEstimatedProgress() {
-  if (!state.gen.startedAt || state.gen.phase === 'done') return;
-  const elapsedSeconds = (Date.now() - state.gen.startedAt) / 1000;
-  $('genElapsed').textContent = formatElapsed(elapsedSeconds);
-
-  // 服务端返回真实 progress 时不再按时间猜数，只在超时后追加提示。
-  if (state.gen.realProgress) {
-    if (elapsedSeconds > 95 && state.gen.phase !== 'done') {
-      $('genEstimate').textContent = '比预期久一些 · 服务端仍在处理';
-    }
-    return;
-  }
-
-  let progress = state.gen.progress;
-  if (state.gen.phase === 'queued') progress = Math.min(27, 10 + elapsedSeconds * 0.45);
-  if (state.gen.phase === 'running' || state.gen.phase === 'save') {
-    progress = Math.min(94, 30 + (elapsedSeconds / 120) * 64);
-  }
-  if (progress > state.gen.progress) {
-    state.gen.progress = progress;
-    setGenProgress(progress);
-  }
-  if (elapsedSeconds > 95 && state.gen.phase !== 'done') {
-    $('genEstimate').textContent = '比预期久一些 · 仍在处理';
-  }
-}
-
 function applyTaskProgress(data) {
-  if (Number.isFinite(Number(data.progress))) {
-    state.gen.realProgress = true;
-    state.gen.progress = Math.max(0, Math.min(100, Number(data.progress)));
-    setGenProgress(state.gen.progress);
-  }
-  if (Number.isFinite(Number(data.queuePosition)) && Number(data.queuePosition) > 0) {
-    state.gen.queuePosition = Number(data.queuePosition);
-    $('genEstimate').textContent = `队列第 ${state.gen.queuePosition} 位 · 预计 40–120 秒`;
-  } else if (data.queuePosition === null) {
-    state.gen.queuePosition = null;
-  }
-  const phase = data.phase || data.status;
-  if (phase === 'prepare' || phase === 'queued') setGenPhase(phase === 'queued' ? 'queue' : 'render');
-  else if (phase === 'request' || phase === 'retry') setGenPhase('render');
-  else if (phase === 'download' || phase === 'save') setGenPhase('save');
+  const queued = data.status === 'queued';
+  state.gen.phase = queued ? 'queued' : 'running';
+  $('genStage').dataset.phase = state.gen.phase;
+  $('genStatus').textContent = queued
+    ? (data.queuePosition ? `排队中 · 第 ${data.queuePosition} 位` : '排队中')
+    : ({ prepare: '准备图像', request: '绘制发型', retry: '切换备用模型', download: '下载结果' }[data.phase] || '绘制发型');
+  setGenPhase(queued ? 'queue' : data.phase === 'download' ? 'save' : 'render');
+  if (Number.isFinite(data.progress)) setGenProgress(data.progress);
 }
 
 function schedulePoll(delay = 2000) {
   if (state.gen.pollTimer) window.clearTimeout(state.gen.pollTimer);
-  state.gen.pollTimer = window.setTimeout(pollTask, delay);
+  state.gen.pollTimer = window.setTimeout(pollTask, Math.max(500, Math.min(delay, 10000)));
 }
 
 async function pollTask() {
-  if (!state.gen.taskId) return;
+  const { token, taskId } = state.gen;
+  if (!taskId) return;
   try {
-    const data = await apiGet(`/api/generate/${encodeURIComponent(state.gen.taskId)}`);
-    state.gen.networkErrors = 0;
-    applyTaskProgress(data);
-
-    if (data.status === 'queued') {
-      state.gen.phase = 'queued';
-      $('genStatus').textContent = data.queuePosition ? `排队中 · 第 ${data.queuePosition} 位` : '排队中';
-      $('genStage').dataset.phase = 'queued';
-      setGenPhase('queue');
-      schedulePoll(2200);
-      return;
-    }
-
-    if (data.status === 'running') {
-      state.gen.phase = 'running';
-      $('genStatus').textContent = {
-        prepare: '准备图像',
-        request: '提交模型',
-        retry: '切换备用模型',
-        download: '下载结果',
-      }[data.phase] || '绘制发型';
-      $('genStage').dataset.phase = 'running';
-      setGenPhase(data.phase === 'download' ? 'save' : 'render');
-      schedulePoll(2000);
-      return;
-    }
-
+    const data = await apiGet(`/api/generate/${encodeURIComponent(taskId)}`);
+    if (token !== state.gen.token) return;
     if (data.status === 'done') {
-      finishGeneration(data);
-      return;
-    }
-
-    if (data.status === 'failed') {
+      const imageUrl = await loadResultUrl(data.imageUrl);
+      if (token !== state.gen.token) return releaseResultUrl(imageUrl);
+      finishGeneration({ ...data, originalUrl: data.imageUrl, imageUrl });
+    } else if (data.status === 'failed') {
       failGeneration(data.error || '图像模型没有返回结果。');
-      return;
+    } else {
+      state.gen.networkErrors = 0;
+      applyTaskProgress(data);
+      schedulePoll(data.pollAfterMs);
     }
-
-    schedulePoll(2200);
   } catch (error) {
-    state.gen.networkErrors += 1;
-    if (state.gen.networkErrors <= 3) {
-      $('genStatus').textContent = '网络波动 · 正在重试';
+    if (token !== state.gen.token) return;
+    if (++state.gen.networkErrors <= 3) {
+      $('genStatus').textContent = '网络波动，正在重试';
       schedulePoll(2600);
       return;
     }
-    failGeneration(`连续几次没有连上生成服务：${error.message}`);
+    failGeneration('暂时无法读取结果，请先查看历史记录，避免重复生成。');
   }
-}
-
-function classifyHairStyle(rec) {
-  const text = `${rec?.id || ''} ${rec?.name || ''}`.toLowerCase();
-  if (/long|wave|layer/.test(text)) return 'long';
-  if (/bob/.test(text)) return 'bob';
-  if (/pixie/.test(text)) return 'pixie';
-  if (/bangs|curtain/.test(text)) return 'bangs';
-  if (/slick|back/.test(text)) return 'slick';
-  if (/volume|high/.test(text)) return 'volume';
-  return 'short';
-}
-
-function shadeRgb([r, g, b], factor) {
-  return `rgb(${Math.max(0, Math.min(255, Math.round(r * factor)))}, ${Math.max(0, Math.min(255, Math.round(g * factor)))}, ${Math.max(0, Math.min(255, Math.round(b * factor)))})`;
-}
-
-function sampleMaskColor(mask, width, height) {
-  if (!mask) return null;
-  const sample = document.createElement('canvas');
-  sample.width = Math.max(1, Math.min(width, 256));
-  sample.height = Math.max(1, Math.min(height, 256));
-  const context = sample.getContext('2d');
-  context.drawImage(mask, 0, 0, sample.width, sample.height);
-  const pixels = context.getImageData(0, 0, sample.width, sample.height).data;
-  let r = 0;
-  let g = 0;
-  let b = 0;
-  let count = 0;
-  for (let i = 0; i < pixels.length; i += 16) {
-    if (pixels[i + 3] < 128) continue;
-    r += pixels[i];
-    g += pixels[i + 1];
-    b += pixels[i + 2];
-    count += 1;
-  }
-  if (!count) return null;
-  return [r / count, g / count, b / count];
-}
-
-function faceBoxFromLandmarks(landmarks, width, height) {
-  const points = FACE_OVAL.map((index) => ({
-    x: landmarks[index].x * width,
-    y: landmarks[index].y * height,
-  }));
-  const xs = points.map((point) => point.x);
-  const ys = points.map((point) => point.y);
-  const minX = Math.min(...xs);
-  const maxX = Math.max(...xs);
-  const minY = Math.min(...ys);
-  const maxY = Math.max(...ys);
-  return {
-    points,
-    minX,
-    maxX,
-    minY,
-    maxY,
-    cx: (minX + maxX) / 2,
-    width: maxX - minX,
-    height: maxY - minY,
-  };
-}
-
-function drawHairLayer(width, height, landmarks, rec, masks) {
-  const box = faceBoxFromLandmarks(landmarks, width, height);
-  const style = classifyHairStyle(rec);
-  const baseColor = sampleMaskColor(masks?.hairMask, width, height) || [54, 38, 30];
-  const layer = document.createElement('canvas');
-  layer.width = width;
-  layer.height = height;
-  const context = layer.getContext('2d');
-  const { minX, maxX, minY, cx, width: faceWidth, height: faceHeight } = box;
-  const side = faceWidth * (style === 'long' ? 0.34 : style === 'bob' ? 0.28 : 0.22);
-  const left = minX - side;
-  const right = maxX + side;
-  const top = minY - faceHeight * (style === 'volume' ? 0.55 : 0.43);
-  const temple = minY + faceHeight * 0.17;
-  const bottom = style === 'long'
-    ? Math.min(height, minY + faceHeight * 1.55)
-    : style === 'bob'
-      ? Math.min(height, minY + faceHeight * 0.72)
-      : Math.min(height, minY + faceHeight * 0.48);
-
-  const gradient = context.createLinearGradient(0, top, 0, bottom);
-  gradient.addColorStop(0, shadeRgb(baseColor, 1.3));
-  gradient.addColorStop(0.38, shadeRgb(baseColor, 1.02));
-  gradient.addColorStop(1, shadeRgb(baseColor, 0.48));
-  context.fillStyle = gradient;
-  context.beginPath();
-  context.moveTo(left, temple);
-  context.bezierCurveTo(left - faceWidth * 0.12, top + faceHeight * 0.04, cx - faceWidth * 0.4, top, cx, top);
-  context.bezierCurveTo(cx + faceWidth * 0.4, top, right + faceWidth * 0.12, top + faceHeight * 0.04, right, temple);
-  context.bezierCurveTo(right + faceWidth * 0.18, minY + faceHeight * 0.38, right + faceWidth * 0.04, bottom, right - faceWidth * 0.08, bottom);
-  context.lineTo(left + faceWidth * 0.08, bottom);
-  context.bezierCurveTo(left - faceWidth * 0.04, bottom, left - faceWidth * 0.18, minY + faceHeight * 0.38, left, temple);
-  context.closePath();
-  context.fill();
-
-  // 发丝纹理：只画在发型图层内部，不增加画面外的噪点。
-  context.save();
-  context.globalCompositeOperation = 'source-atop';
-  for (let i = 0; i < 26; i += 1) {
-    const offset = (i / 25 - 0.5) * faceWidth * 1.05;
-    context.beginPath();
-    context.moveTo(cx + offset * 0.35, top + faceHeight * 0.04);
-    context.bezierCurveTo(cx + offset * 0.65, top + faceHeight * 0.3, cx + offset, bottom - faceHeight * 0.2, cx + offset * 0.92, bottom);
-    context.strokeStyle = i % 3 === 0
-      ? `rgba(255, 245, 225, ${0.09 + (i % 4) * 0.02})`
-      : `rgba(0, 0, 0, ${0.08 + (i % 5) * 0.015})`;
-    context.lineWidth = Math.max(1, faceWidth * 0.006);
-    context.stroke();
-  }
-  context.restore();
-
-  // 分割掩膜：用面部区域把发型图层从脸上切掉，保留额头外的头发。
-  if (masks?.faceMask) {
-    context.save();
-    context.globalCompositeOperation = 'destination-out';
-    context.drawImage(masks.faceMask, 0, 0, width, height);
-    context.restore();
-  }
-
-  // 刘海单独叠在额头前，做出短刘海/八字刘海的差别。
-  if (style === 'bangs') {
-    context.save();
-    context.globalAlpha = 0.9;
-    context.fillStyle = shadeRgb(baseColor, 0.86);
-    context.beginPath();
-    context.moveTo(cx - faceWidth * 0.36, minY + faceHeight * 0.04);
-    context.quadraticCurveTo(cx - faceWidth * 0.1, minY + faceHeight * 0.3, cx - faceWidth * 0.02, minY + faceHeight * 0.06);
-    context.quadraticCurveTo(cx + faceWidth * 0.18, minY + faceHeight * 0.34, cx + faceWidth * 0.38, minY + faceHeight * 0.02);
-    context.lineTo(cx + faceWidth * 0.2, minY - faceHeight * 0.08);
-    context.lineTo(cx - faceWidth * 0.2, minY - faceHeight * 0.08);
-    context.closePath();
-    context.fill();
-    context.restore();
-  }
-
-  return layer;
 }
 
 function buildLocalFallback(rec) {
   if (!state.sourceCanvas || !state.landmarks) return null;
-  const width = state.sourceCanvas.width;
-  const height = state.sourceCanvas.height;
+  const { width, height } = state.sourceCanvas;
   const masks = state.masks || approximateMasks(state.landmarks, width, height);
-  const layer = drawHairLayer(width, height, state.landmarks, rec, masks);
-  const output = cloneCanvas(state.sourceCanvas);
-  const context = output.getContext('2d');
-  context.save();
-  context.globalAlpha = 0.94;
-  context.drawImage(layer, 0, 0);
-  context.restore();
   return {
-    dataUrl: output.toDataURL('image/jpeg', 0.94),
-    note: `本地合成预览 · ${rec?.name || '发型图层'} · 分割掩膜叠加`,
+    dataUrl: composePreview(state.sourceCanvas, state.landmarks, rec, masks),
+    note: '本机合成，仅供参考轮廓。原有头发可能仍会露出。',
   };
 }
 
 function renderFallbackResult(fallback, message) {
-  stopGenerationTimers();
-  state.gen.phase = 'fallback';
-  state.gen.progress = 100;
-  setGenProgress(100);
-  $('genStage').dataset.phase = 'fallback';
-  $('genStatus').textContent = '本地合成预览';
-  setHidden('genProcessing', true);
-  setHidden('genPlaceholder', true);
-  setHidden('genError', false);
-  setHidden('resultCompare', false);
-  setHidden('genResultActions', false);
-  $('genErrorKicker').textContent = 'AI RENDER FAILED / LOCAL FALLBACK';
-  $('genErrorTitle').textContent = '已启用本地兜底';
-  $('genErrorText').textContent = message || '图像编辑模型没有返回结果，已用分割掩膜和发型图层合成一张预览。';
-  $('genOriginalImage').src = state.imageDataUrl;
-  $('genImage').src = fallback.dataUrl;
-  $('downloadLink').href = fallback.dataUrl;
-  $('downloadLink').download = `facefit-fallback-${state.selected?.name || 'look'}.jpg`;
-  $('resultRange').value = '50';
-  $('resultFrame').style.setProperty('--split', '50');
-  $('genNote').textContent = `${fallback.note} · 非 AI 实拍效果，仅用于确认发型方向`;
-  const fit = () => { fitResultFrame(); fitResultFrameSoon(); };
-  $('genImage').addEventListener('load', fit, { once: true });
-  $('genOriginalImage').addEventListener('load', fit, { once: true });
-  fitResultFrameSoon();
-  setStep(4);
+  showResult('fallback', state.imageDataUrl, fallback.dataUrl, fallback.note, 'jpg');
+  setHidden('genError', !message);
+  $('genErrorTitle').textContent = 'AI 生成失败，已显示本机预览';
+  $('genErrorText').textContent = message || '';
 }
 
 function finishGeneration(data) {
-  stopGenerationTimers();
-  state.gen.phase = 'done';
-  state.gen.realProgress = true;
-  state.gen.progress = 100;
-  setGenProgress(100);
-  $('genStage').dataset.phase = 'done';
-  $('genStatus').textContent = '已完成';
-  setHidden('genProcessing', true);
-  setHidden('genError', true);
-  setHidden('genPlaceholder', true);
-  setHidden('resultCompare', false);
-  setHidden('genResultActions', false);
-
-  $('genOriginalImage').src = state.genImageDataUrl || state.imageDataUrl;
-  $('genImage').src = data.imageUrl;
-  $('downloadLink').href = data.imageUrl;
-  $('downloadLink').download = `facefit-${state.selected?.name || 'look'}.jpg`;
-  $('resultRange').value = '50';
-  $('resultFrame').style.setProperty('--split', '50');
-
-  const noteParts = [];
-  if (data.model) noteParts.push(`模型 ${data.model}`);
-  if (data.note) noteParts.push(data.note);
-  $('genNote').textContent = noteParts.join(' · ');
-
-  const fit = () => {
-    fitResultFrame();
-    fitResultFrameSoon();
-  };
-  $('genImage').addEventListener('load', fit, { once: true });
-  $('genOriginalImage').addEventListener('load', fit, { once: true });
-  fitResultFrame();
-  fitResultFrameSoon();
-  setStep(4);
+  const ext = data.originalUrl.match(/\.(png|webp|jpg)$/i)?.[1] || 'jpg';
+  showResult('done', state.genImageDataUrl, data.imageUrl, data.note || 'AI 生成，仅供参考。', ext);
 }
 
-function fitResultFrameSoon() {
-  window.requestAnimationFrame(() => window.requestAnimationFrame(fitResultFrame));
+function showResult(phase, before, after, note, ext) {
+  stopGenerationTimers();
+  lockGeneration(false);
+  state.gen.phase = phase;
+  setGenProgress(100);
+  $('genStage').dataset.phase = phase;
+  $('genStatus').textContent = phase === 'done' ? '已完成' : '本地合成预览';
+  setHidden('genProcessing', true);
+  setHidden('genError', true);
+  setHidden('resultCompare', false);
+  setHidden('genResultActions', false);
+  setHidden('regenBtn', phase !== 'done');
+  $('genOriginalImage').src = before;
+  $('genImage').onload = fitResultFrame;
+  $('genImage').src = after;
+  $('downloadLink').href = after;
+  $('downloadLink').download = `facefit-${phase === 'done' ? 'AI' : 'preview'}-${state.selected.name}.${ext}`;
+  $('genNote').textContent = note;
+  setSplit('resultFrame', 50);
+  fitResultFrame();
+  updateStep();
 }
 
 function failGeneration(message) {
-  const fallback = state.gen.rec ? buildLocalFallback(state.gen.rec) : null;
+  lockGeneration(false);
+  const fallback = state.selected ? buildLocalFallback(state.selected) : null;
   if (fallback) {
     renderFallbackResult(fallback, message);
     return;
@@ -1792,41 +1138,36 @@ function failGeneration(message) {
   state.gen.phase = 'failed';
   $('genStage').dataset.phase = 'failed';
   setHidden('genProcessing', true);
-  setHidden('genPlaceholder', true);
   setHidden('resultCompare', true);
   setHidden('genResultActions', true);
   setHidden('genError', false);
-  $('genErrorKicker').textContent = 'RENDER INTERRUPTED';
   $('genErrorTitle').textContent = '渲染中断';
   $('genErrorText').textContent = message;
 }
 
 function retryGeneration() {
-  if (!state.gen.payload || !state.gen.rec) return;
-  startGenerate(state.gen.rec);
+  if (state.selected) startGenerate(state.selected);
 }
 
 function resetGenerationUI() {
   stopGenerationTimers();
   state.gen.taskId = null;
   state.gen.phase = 'idle';
-  state.gen.progress = 0;
-  state.gen.realProgress = false;
-  state.gen.queuePosition = null;
+  releaseResultUrl($('genImage').getAttribute('src'));
+  $('genImage').removeAttribute('src');
+  $('genOriginalImage').removeAttribute('src');
+  $('downloadLink').removeAttribute('href');
+  lockGeneration(false);
   state.gen.startedAt = 0;
   $('genStage').dataset.phase = 'idle';
   setHidden('genProcessing', true);
   setHidden('genError', true);
   setHidden('resultCompare', true);
   setHidden('genResultActions', true);
-  setHidden('genPlaceholder', false);
   $('genStatus').textContent = '准备中';
-  $('genPercentNum').textContent = '0';
-  $('genBarFill').style.width = '0%';
-  $('genBar').setAttribute('aria-valuenow', '0');
+  setGenProgress(0);
   $('genElapsed').textContent = '00:00';
   $('genNote').textContent = '';
-  $('genErrorKicker').textContent = 'RENDER INTERRUPTED';
   $('genErrorTitle').textContent = '渲染中断';
   $('resultFrame').style.setProperty('--split', '50');
   document.querySelectorAll('.gen-phases li').forEach((item) => {
@@ -1837,8 +1178,6 @@ function resetGenerationUI() {
 function stopGeneration() {
   state.gen.token += 1;
   resetGenerationUI();
-  state.gen.payload = null;
-  state.gen.rec = null;
   $('genStage').classList.remove('has-photo');
   if ($('genBackdrop')) $('genBackdrop').removeAttribute('src');
 }
@@ -1864,7 +1203,7 @@ function setGenPhase(phase) {
 function setGenProgress(progress) {
   const value = Math.max(0, Math.min(100, Math.round(progress)));
   $('genPercentNum').textContent = String(value);
-  $('genBarFill').style.width = `${value}%`;
+  $('genBarFill').style.transform = `scaleX(${value / 100})`;
   $('genBar').setAttribute('aria-valuenow', String(value));
 }
 
@@ -1892,6 +1231,7 @@ async function openCamera() {
 
 async function startCameraStream() {
   stopCameraStream();
+  const token = ++state.camera.token;
   const stream = await navigator.mediaDevices.getUserMedia({
     audio: false,
     video: {
@@ -1900,6 +1240,10 @@ async function startCameraStream() {
       height: { ideal: 1280 },
     },
   });
+  if (!$('cameraDialog').open || token !== state.camera.token) {
+    stream.getTracks().forEach((track) => track.stop());
+    return;
+  }
   state.camera.stream = stream;
   const video = $('cameraVideo');
   video.srcObject = stream;
@@ -1926,7 +1270,7 @@ async function switchCamera() {
 }
 
 function startCountdown() {
-  if (state.camera.countdownTimer || state.camera.capturedBlob) return;
+  if (!state.camera.stream || state.camera.countdownTimer || state.camera.capturedBlob) return;
   let count = 3;
   $('cameraCountdown').textContent = String(count);
   $('cameraCountdown').classList.remove('hidden');
@@ -1961,7 +1305,9 @@ function captureCameraFrame() {
   context.drawImage(video, 0, 0, canvas.width, canvas.height);
   context.setTransform(1, 0, 0, 1, 0, 0);
 
+  const token = state.camera.token;
   canvas.toBlob((blob) => {
+    if (token !== state.camera.token) return;
     if (!blob) {
       setCameraMessage('这一帧没有拍到，请再试一次。');
       return;
@@ -2021,6 +1367,9 @@ function closeCamera() {
 }
 
 function stopCamera() {
+  state.camera.token++;
+  state.camera.capturedBlob = null;
+  $('cameraCanvas').width = 1;
   stopCameraStream();
   if (state.camera.countdownTimer) {
     window.clearInterval(state.camera.countdownTimer);
@@ -2034,314 +1383,6 @@ function stopCameraStream() {
   if (state.camera.stream) {
     for (const track of state.camera.stream.getTracks()) track.stop();
     state.camera.stream = null;
-  }
-}
-
-/* =========================================================
-   Access code dialog
-   ========================================================= */
-
-function askAccessCode() {
-  return new Promise((resolve) => {
-    state.accessResolve = resolve;
-    $('accessError').classList.add('hidden');
-    $('accessError').textContent = '';
-    $('accessInput').value = '';
-    if (!$('accessDialog').open) $('accessDialog').showModal();
-    window.setTimeout(() => $('accessInput').focus(), 60);
-  });
-}
-
-function closeAccessDialog(value) {
-  if ($('accessDialog').open) $('accessDialog').close();
-  const resolve = state.accessResolve;
-  state.accessResolve = null;
-  if (resolve) resolve(value);
-}
-
-/* =========================================================
-   History
-   ========================================================= */
-
-function openHistory() {
-  showHistoryList();
-  setHistoryKind('all');
-  if (!$('historyDialog').open) $('historyDialog').showModal();
-  loadHistory('all');
-}
-
-function closeHistory() {
-  state.history.token += 1;
-  state.history.loading = false;
-  if ($('historyDialog').open) $('historyDialog').close();
-}
-
-function setHistoryKind(kind) {
-  state.history.kind = kind;
-  document.querySelectorAll('[data-history-kind]').forEach((tab) => {
-    const active = tab.dataset.historyKind === kind;
-    tab.classList.toggle('is-active', active);
-    tab.setAttribute('aria-selected', String(active));
-  });
-}
-
-function showHistoryList() {
-  state.history.detailOpen = false;
-  setHidden('historyList', false);
-  setHidden('historyDetail', true);
-  $('historyEmpty').classList.add('hidden');
-}
-
-async function loadHistory(kind = state.history.kind) {
-  const token = ++state.history.token;
-  state.history.loading = true;
-  showHistoryList();
-  $('historyStatus').textContent = '正在读取本机记录…';
-
-  try {
-    const data = await apiGet(`/api/history?kind=${encodeURIComponent(kind)}&limit=50&detail=1`);
-    if (token !== state.history.token) return;
-
-    const analyses = Array.isArray(data.analyses) ? data.analyses : [];
-    const generations = Array.isArray(data.generations) ? data.generations : [];
-    const items = [
-      ...analyses.map((item) => ({ ...item, _kind: 'analysis' })),
-      ...generations.map((item) => ({ ...item, _kind: 'generation' })),
-    ].sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
-
-    renderHistoryItems(items);
-    $('historyStatus').textContent = items.length
-      ? `共 ${items.length} 条记录 · 保存在本机`
-      : '没有匹配的记录';
-  } catch (error) {
-    if (token !== state.history.token) return;
-    $('historyList').replaceChildren();
-    $('historyEmpty').classList.add('hidden');
-    $('historyStatus').textContent = error.message || '历史记录读取失败。';
-  } finally {
-    if (token === state.history.token) state.history.loading = false;
-  }
-}
-
-function renderHistoryItems(items) {
-  const list = $('historyList');
-  const fragment = document.createDocumentFragment();
-
-  for (const item of items) {
-    const row = document.createElement('button');
-    row.type = 'button';
-    row.className = 'history-row';
-
-    const date = document.createElement('span');
-    date.className = 'history-date';
-    date.textContent = formatHistoryDate(item.createdAtMs || item.createdAt);
-
-    const main = document.createElement('span');
-    main.className = 'history-main';
-    const title = document.createElement('strong');
-    const sub = document.createElement('small');
-
-    if (item._kind === 'analysis') {
-      title.textContent = `${item.faceTypeName || item.faceType || '脸型分析'} · ${item.totalScore ?? '—'} 分`;
-      const src = item.recommendSrc === 'llm' ? 'AI 推荐' : '本地推荐';
-      sub.textContent = `置信度 ${formatPercent(item.confidence)} · ${src}`;
-    } else {
-      title.textContent = `${item.hairstyleName || '发型效果图'} · ${historyStatusLabel(item.status)}`;
-      sub.textContent = item.model ? `模型 ${item.model}` : '模型未记录';
-    }
-
-    main.append(title, sub);
-
-    const badge = document.createElement('span');
-    badge.className = 'history-badge';
-    if (item._kind === 'generation' && item.status === 'done') badge.classList.add('is-done');
-    if (item._kind === 'generation' && item.status === 'failed') badge.classList.add('is-failed');
-    badge.textContent = item._kind === 'analysis' ? '分析' : '效果图';
-
-    row.append(date, main, badge);
-    row.addEventListener('click', () => openHistoryDetail(item._kind, item.id));
-    fragment.append(row);
-  }
-
-  list.replaceChildren(fragment);
-  list.classList.toggle('hidden', items.length === 0);
-  $('historyEmpty').classList.toggle('hidden', items.length > 0);
-}
-
-async function openHistoryDetail(kind, id) {
-  state.history.detailOpen = true;
-  setHidden('historyList', true);
-  $('historyEmpty').classList.add('hidden');
-  setHidden('historyDetail', false);
-  const body = $('historyDetailBody');
-  body.replaceChildren();
-  const loading = document.createElement('p');
-  loading.className = 'history-detail-text';
-  loading.textContent = '正在读取详情…';
-  body.append(loading);
-
-  try {
-    const data = await apiGet(`/api/history/${encodeURIComponent(id)}?kind=${encodeURIComponent(kind === 'analysis' ? 'analyses' : 'generations')}`);
-    if (!state.history.detailOpen) return;
-    renderHistoryDetail(data.item || data.also?.item, kind);
-  } catch (error) {
-    body.replaceChildren();
-    const message = document.createElement('p');
-    message.className = 'history-detail-text';
-    message.textContent = error.message || '详情读取失败。';
-    body.append(message);
-  }
-}
-
-function renderHistoryDetail(item, kind) {
-  const body = $('historyDetailBody');
-  body.replaceChildren();
-  if (!item) return;
-
-  const title = document.createElement('h3');
-  const meta = document.createElement('p');
-  meta.className = 'history-detail-meta';
-  meta.textContent = formatHistoryDate(item.createdAtMs || item.createdAt);
-
-  if (kind === 'analysis') {
-    title.textContent = `${item.faceTypeName || item.faceType || '脸型分析'} · ${item.totalScore ?? '—'} 分`;
-    body.append(title, meta, buildHistoryKv([
-      ['置信度', formatPercent(item.confidence)],
-      ['推荐来源', item.recommendSrc === 'llm' ? 'AI 推荐' : '本地推荐'],
-      ['记录 ID', item.id],
-    ]));
-
-    const recs = item.recommendation?.recommendations;
-    if (Array.isArray(recs) && recs.length) {
-      const heading = document.createElement('p');
-      heading.className = 'history-detail-meta';
-      heading.style.marginTop = '20px';
-      heading.textContent = '推荐发型';
-      const list = document.createElement('ul');
-      list.className = 'history-detail-recs';
-      for (const rec of recs) {
-        const li = document.createElement('li');
-        const name = document.createElement('strong');
-        name.textContent = rec.name || '未命名发型';
-        li.append(name);
-        if (rec.reason) li.append(document.createTextNode(` — ${rec.reason}`));
-        list.append(li);
-      }
-      body.append(heading, list);
-    }
-
-    const metrics = item.metrics && typeof item.metrics === 'object' ? Object.entries(item.metrics) : [];
-    if (metrics.length) {
-      const heading = document.createElement('p');
-      heading.className = 'history-detail-meta';
-      heading.style.marginTop = '20px';
-      heading.textContent = '关键指标';
-      body.append(heading, buildHistoryKv(metrics.slice(0, 8).map(([key, value]) => [key, formatMetricValue(value)])));
-    }
-  } else {
-    title.textContent = `${item.hairstyleName || '发型效果图'} · ${historyStatusLabel(item.status)}`;
-    body.append(title, meta, buildHistoryKv([
-      ['状态', historyStatusLabel(item.status)],
-      ['模型', item.model || '未记录'],
-      ['关联分析', item.analysisId || '—'],
-    ]));
-
-    if (item.imageUrl) {
-      const image = document.createElement('img');
-      image.className = 'history-detail-image';
-      image.src = item.imageUrl;
-      image.alt = `${item.hairstyleName || '发型'}效果图`;
-      body.append(image);
-    }
-    if (item.note || item.error) {
-      const text = document.createElement('p');
-      text.className = 'history-detail-text';
-      text.textContent = item.error || item.note;
-      body.append(text);
-    }
-  }
-}
-
-function buildHistoryKv(entries) {
-  const dl = document.createElement('dl');
-  dl.className = 'history-kv';
-  for (const [key, value] of entries) {
-    const row = document.createElement('div');
-    const dt = document.createElement('dt');
-    dt.textContent = key;
-    const dd = document.createElement('dd');
-    dd.textContent = value === null || value === undefined || value === '' ? '—' : String(value);
-    row.append(dt, dd);
-    dl.append(row);
-  }
-  return dl;
-}
-
-function historyStatusLabel(status) {
-  return { done: '已完成', failed: '失败', running: '生成中', queued: '排队中', processing: '生成中' }[status] || status || '未知';
-}
-
-function formatPercent(value) {
-  if (value === null || value === undefined || Number.isNaN(Number(value))) return '—';
-  const number = Number(value);
-  return `${Number.isInteger(number) ? number : number.toFixed(1)}%`;
-}
-
-function formatMetricValue(value) {
-  if (typeof value === 'number') return Number.isInteger(value) ? String(value) : value.toFixed(3);
-  if (value && typeof value === 'object') return JSON.stringify(value);
-  return String(value);
-}
-
-function formatHistoryDate(value) {
-  const date = value instanceof Date ? value : new Date(value);
-  if (Number.isNaN(date.getTime())) return '时间未知';
-  const pad = (number) => String(number).padStart(2, '0');
-  return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
-}
-
-/* =========================================================
-   API helpers
-   ========================================================= */
-
-async function apiGet(path) {
-  const response = await fetch(path, { headers: { Accept: 'application/json' } });
-  const data = await readJson(response);
-  if (!response.ok) throw new Error(data?.error || `请求没有成功（${response.status}）`);
-  return data;
-}
-
-async function apiPost(path, body, retried = false) {
-  const code = sessionStorage.getItem('facefit-access-code') || '';
-  const response = await fetch(path, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      ...(code ? { 'X-Access-Code': code } : {}),
-    },
-    body: JSON.stringify(body),
-  });
-  const data = await readJson(response);
-
-  if (response.status === 401 && data?.needCode) {
-    if (retried) throw new Error('访问口令不正确。');
-    const entered = await askAccessCode();
-    if (!entered) throw new Error('没有输入访问口令，任务停在原地。');
-    sessionStorage.setItem('facefit-access-code', entered);
-    return apiPost(path, body, true);
-  }
-
-  if (!response.ok) throw new Error(data?.error || `请求没有成功（${response.status}）`);
-  return data;
-}
-
-async function readJson(response) {
-  const text = await response.text();
-  if (!text) return {};
-  try {
-    return JSON.parse(text);
-  } catch {
-    return { error: text.slice(0, 200) };
   }
 }
 
@@ -2360,8 +1401,8 @@ function formatElapsed(seconds) {
 
 function scrollToElement(element) {
   if (!element) return;
-  const top = element.getBoundingClientRect().top + window.scrollY - 84;
-  window.scrollTo({ top, behavior: prefersReducedMotion() ? 'auto' : 'smooth' });
+  element.focus({ preventScroll: true });
+  element.scrollIntoView({ behavior: prefersReducedMotion() ? 'instant' : 'smooth', block: 'start' });
 }
 
 function prefersReducedMotion() {

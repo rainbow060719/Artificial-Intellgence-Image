@@ -11,7 +11,7 @@ FaceFit 是一个课程设计 MVP：用户上传一张正面照片，系统在�
 
 - 不做人脸身份识别/比对，只做脸型几何特征与发型建议。
 - 不把生成图当作“真实效果承诺”；图像编辑模型可能失败或走形，失败时明确报错，不用文生图伪造本人。
-- 课程设计阶段不做用户体系；用访问口令保护会消耗额度的接口。
+- 课程设计阶段不做用户体系；设置口令后，分析、生成、历史及图片共用口令。
 
 ## 2. 总体架构
 
@@ -19,7 +19,7 @@ FaceFit 是一个课程设计 MVP：用户上传一张正面照片，系统在�
 
 | 层 | 组件 | 职责 |
 |---|---|---|
-| 用户层 | `public/index.html`、`styles.css`、`app.js` | 上传/拍照、关键点叠加、评分展示、推荐卡片、生成轮询、历史查询（历史 UI 待前端补） |
+| 用户层 | `public/index.html`、`styles.css`、`app.js` | 上传/拍照、关键点叠加、评分展示、推荐卡片、生成轮询、历史查询及下载 |
 | 本地 CV 层 | MediaPipe FaceLandmarker、`shared/faceShape.js` | 478 关键点、几何指标、6 类脸型、协调度评分；全部在浏览器完成 |
 | 后端服务层 | `server/index.js`、`server/lib/*` | 路由、口令、校验、推荐、生成队列、历史查询、静态文件 |
 | 外部/存储层 | 硅基流动 Chat/Images API、`data/facefit.db`、`uploads/` | 多模态推荐、图像编辑、记录与图片持久化 |
@@ -28,14 +28,13 @@ FaceFit 是一个课程设计 MVP：用户上传一张正面照片，系统在�
 
 | 模块 | 文件 | 状态 |
 |---|---|---|
-| 图像增强与预处理 | `public/enhance.js`（待新增） | 规划/其他模块 |
-| 人脸分割 | `public/segment.js`（待新增） | 规划/其他模块 |
-| 关键点与脸型算法 | `shared/faceShape.js`、`tools/extract_landmarks.py`、`tests/faceShape.test.mjs` | 已实现（阈值待校准） |
-| 大模型推荐 | `server/lib/prompts.js`、`recommend.js`、`siliconflow.js` | 已实现 |
-| 效果图生成 | `server/lib/generate.js` | 已实现（无免费图像编辑兜底） |
-| 历史记录 | `server/index.js`、`server/lib/store.js` | 已实现 |
-| 接口测试 | `tests/api.test.mjs` | 已实现（20 条） |
-| 前端交互 | `public/*` | 基础版已实现；滑动对比、掩膜叠加、进度条、摄像头待前端补 |
+| 图像增强与预处理 | `public/enhance.js`、`public/enhance-worker.js` | Worker 处理像素，统一降采样和关键点坐标 |
+| 人脸分割 | `public/segment.js`、`public/processing.js` | 按需加载，失败时显示近似轮廓 |
+| 关键点与脸型算法 | `shared/faceShape.js`、`tests/faceShape.test.mjs` | 校准区间、经验规则、姿态检查 |
+| 推荐 | `server/lib/prompts.js`、`recommend.js` | 模型推荐或发型库匹配 |
+| 效果图生成 | `server/lib/generate.js`、`public/hair-preview.js` | 云端编辑、浏览器合成轮廓 |
+| 历史记录 | `server/index.js`、`server/lib/store.js` | 摘要分页、详情、按口令取图 |
+| 回归测试 | `tests/api.test.mjs`、`tests/ui/` | 本机模拟服务及浏览器验证 |
 | 报告/PPT/答辩 | `docs/*` | 本文档负责 |
 
 ## 3. 关键数据流
@@ -44,19 +43,19 @@ FaceFit 是一个课程设计 MVP：用户上传一张正面照片，系统在�
 
 1. 前端把图片缩放到最长边 ≤1024px，`MediaPipe FaceLandmarker` 在浏览器 WASM 中提取 478 点。
 2. `analyzeLandmarks()` 计算比例指标、6 类脸型匹配度、协调度评分（逐项可解释）。
-3. 前端 `POST /api/analyze`，携带 `metrics/shape/score/image`。
+3. 前端 `POST /api/analyze`，携带 `metrics/shape/score/gender/localOnly`。AI 模式还会附加增强后的 `image`，本机模式直接匹配发型库。
 4. 后端校验口令、指标完整性/范围；调用视觉模型做一次独立脸型判断（可选），再调用推荐模型输出 JSON。
 5. 推荐结果规范化（补齐名称/理由/打理要点），写入 `analyses`，返回 `analysisId`。
 6. 模型失败时 `recommend()` 捕获异常，改用本地发型库规则推荐，`source=fallback`，主流程不中断。
 
 ### 3.2 生成流程
 
-1. 用户点“就选这款”，前端 `POST /api/generate`。
+1. 用户选择发型。本机模式直接合成轮廓，AI 模式使用完整构图的缩放原图提交 `POST /api/generate`。
 2. 后端校验 `analysisId` 是否存在、图片格式、发型名/提示词长度；创建任务并入队，立即返回 202 + `taskId`。
-3. 队列串行执行，控制最小间隔（默认 3000ms），避免触发图像生成 IPM 限流。
-4. 调用 `Qwen-Image-Edit`，下载结果到 `uploads/<taskId>.jpg`，更新 `generations.status=done`。
+3. 队列默认串行，按最小启动间隔调度。排队超出上限时返回 429。
+4. 调用 `Qwen-Image-Edit`，下载结果到 `uploads/<taskId>.<jpg|png|webp>`，更新 `generations.status=done`。
 5. 任一步失败：`status=failed`，写入可读 `error`；不降级到文生图。
-6. 前端每 2s 轮询 `GET /api/generate/:id`，展示进度/结果/错误。
+6. 状态变化时由队列写库，前端通过 `GET /api/generate/:id` 读取阶段进度。
 
 ### 3.3 历史查询
 
@@ -96,13 +95,12 @@ FaceFit 是一个课程设计 MVP：用户上传一张正面照片，系统在�
 
 | 故障 | 行为 |
 |---|---|
-| 未配置 `SF_API_KEY` | analyze 走本地规则推荐；generate 失败并提示检查 Key |
+| 未配置 `SF_API_KEY` | 默认仅提交分析数据，前端本机预览 |
 | LLM 超时/5xx/JSON 解析失败 | analyze 走 fallback，不影响落库 |
 | 图像编辑超时 | 任务 `failed`，错误含“超时”，前端可重试 |
-| 图像编辑 429/5xx | `siliconflow.js` 指数退避重试（`MAX_RETRY`，默认 2） |
-| 服务重启 | 内存任务丢失，`GET /api/generate/:id` 404；历史仍在数据库 |
-| 请求体过大 | 413，连接关闭 |
-| 静态目录穿越 | 解析后必须位于允许目录内，否则 404 |
+| 图像编辑 429/5xx | 不自动重复提交生图请求，前端显示本机预览并允许重试 |
+| 服务重启 | 可查询已保存任务，未完成任务标为失败 |
+| 请求体过大 | 413，返回 JSON 提示 |
 
 ## 5. 部署与运行
 
@@ -130,10 +128,10 @@ node tests/api.test.mjs       # 接口测试（Mock，不消耗额度）
 
 ## 6. 已知限制
 
-1. 脸型阈值未经 50–100 张标注样本校准，真实准确率未测。
-2. 图像增强/人脸分割/姿态校正尚未集成到主流程。
+1. 脸型匹配使用小样本校准参数及经验规则。匹配度用于排序，不能直接当作识别准确率。
+2. 首次查看分割时需要下载模型。离线环境下使用几何近似。
 3. 效果图质量依赖图像编辑模型；免费 API 中没有可靠的“保留本人脸”方案。
 4. 后端不重新检测人脸，只校验前端指标契约；恶意客户端可伪造指标。
-5. `/api/history` 默认公开；公网部署建议加鉴权。
-6. 页面“照片不上传第三方”的文案与实际调用模型服务的行为不一致，需要修正或提供隐私模式。
+5. 同一服务的使用者共享历史，口令不提供逐用户隔离。
+6. 本机预览叠加轮廓，无法消除原有头发。
 7. 真实 LLM 质量实验（10 张 × 5 款、3 版提示词）尚未执行，报告里以“待补充”标注。

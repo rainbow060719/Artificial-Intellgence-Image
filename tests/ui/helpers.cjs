@@ -23,6 +23,7 @@ function resolvePlaywright() {
   }
   const bases = [];
   if (process.env.LOCALAPPDATA) bases.push(path.join(process.env.LOCALAPPDATA, 'npm-cache', '_npx'));
+  if (process.platform === 'win32') bases.push(path.join(os.homedir(), 'AppData', 'Local', 'npm-cache', '_npx'));
   bases.push(path.join(os.homedir(), '.npm', '_npx'));
   for (const base of bases) {
     if (!fs.existsSync(base)) continue;

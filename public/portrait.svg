@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 520 390" fill="none" stroke-linecap="round" stroke-linejoin="round">
+  <title>正面人像测量示意图</title>
+  <defs>
+    <linearGradient id="line" x2="0" y2="1">
+      <stop stop-color="#b78461"/>
+      <stop offset=".34" stop-color="#f9e2c5"/>
+      <stop offset=".8" stop-color="#e9c39c"/>
+      <stop offset="1" stop-color="#a77957" stop-opacity=".5"/>
+    </linearGradient>
+    <g id="eye">
+      <path d="M190 160q14-9 24-8c12 1 19 9 30 10-7 6-22-5-31-6q-11-1-23 4Z" fill="#efcfaa" stroke="none" opacity=".74"/>
+      <path d="M196 178q19-16 41 1c-10-4-19-12-41-1Z" fill="#f2d4b1" stroke-width=".85"/>
+      <path d="M197 178c10 7 22 11 40 1m-39-8q16-11 33 0m-20 16q9 3 17 0" stroke-width=".8"/>
+      <path d="M211 172a7.4 7.4 0 1 0 14 .5" fill="#c59770" fill-opacity=".25"/>
+      <circle cx="218" cy="175.7" r="3.8" fill="#ebccac" stroke="none"/>
+      <path d="m197 177-5-3m9 1-5-4m9 3-4-4" stroke-width=".8"/>
+    </g>
+    <g id="ear">
+      <path d="M177 187c-8-17-19-13-17 3s8 38 21 37m-6-31c-5-18-15-12-8 2s1 13 10 20m-5-19q-4-10-7-10"/>
+    </g>
+    <g id="point">
+      <circle r="6.4" stroke="#e5a66f" opacity=".44"/>
+      <circle r="2.6" fill="#ffc189"/>
+    </g>
+  </defs>
+  <g stroke="#d1a87f" stroke-width=".7">
+    <circle cx="260" cy="187" r="164" opacity=".25" stroke-dasharray="1 5"/>
+    <circle cx="260" cy="187" r="148" opacity=".18"/>
+    <path d="M260 8v354M93 178h334M178 55v240m164-240v240" stroke-dasharray="4 6" opacity=".4"/>
+    <path d="M90 189h12m316 0h12m-176 162h12M89 182v14m342-14v14" opacity=".58"/>
+  </g>
+  <g stroke="url(#line)" stroke-width="1.6">
+    <path d="M177 159c0 34 4 70 17 89 11 17 45 48 59 50 6 1 11 1 17-1 15-6 46-32 56-49 13-20 17-55 17-89"/>
+    <path d="M214 271c1 19 3 41-6 49-13 11-36 15-63 24-13 5-28 12-33 23m194-96c-1 19-3 41 6 49 13 11 36 15 63 24 13 5 28 12 33 23"/>
+    <path d="M222 285q11 33 24 49m52-49q-12 34-25 49M181 347q35 0 68 17m90-17q-35 0-68 17" stroke-width=".85"/>
+    <path d="M173 180C134 148 148 66 198 39q51-29 96 1c60 0 93 68 66 135M294 40c-24 39-54 56-88 76-20 12-31 30-29 67m115-138c-4 40 18 60 39 82 9 9 13 33 12 57"/>
+    <path d="M161 170c-29 33-9 77-21 109-5 14-10 20-20 27 30-8 48-33 46-73m195-65c19 26 4 69 20 101q9 20 23 24c-13 0-37-11-45-38"/>
+    <path d="M158 263q0 46 31 61m-6-99c1 23-5 55 12 74m160-70c-4 31-4 87-39 91 17-18 18-48 18-87" stroke-width="1"/>
+  </g>
+  <g stroke="#c59972" stroke-width=".87" opacity=".87">
+    <path d="M290 40c-74-44-163 48-114 116M275 34c-47-15-126 46-103 104M259 34c-52 3-92 66-88 91"/>
+    <path d="M286 42c-62 6-93 40-103 84 32-29 82-45 103-84Zm-8 5c-31 10-74 39-89 72M283 47q-20 28-81 57m49-43q-36 21-52 47"/>
+    <path d="M287 62c-20 45-84 55-102 91m100-84c-19 39-65 55-77 81m52-55q-23 30-41 36M168 151c-54-59 21-144 95-126"/>
+    <path d="M298 44c45 7 69 63 52 117m-48-115q56 12 60 76m-66-70c-5 51 68 55 48 143M299 62c14 39 56 49 53 92m-48-93q40 43 43 64m-44-72q36 20 39 49m-50-15c12 28 43 40 46 65"/>
+    <path d="M159 202c-10 27 8 49-18 86m20-72c10 38-11 67-23 77m35-71c-12 25 6 56-17 87m21-71q-3 53 24 78m-10-70q-3 32 18 51m-6-34 5 23"/>
+    <path d="M360 195c15 22-2 56 28 90m-32-66c-3 40 24 73 16 88q-8-14-20-27m-6-50q7 51-9 72m-6-57q-7 43-19 49m12-28q-3 37-13 41"/>
+  </g>
+  <g stroke="#efd5b6" stroke-width="1.25">
+    <use href="#ear"/><use href="#ear" transform="translate(520) scale(-1 1)"/>
+    <use href="#eye"/><use href="#eye" transform="translate(520) scale(-1 1)"/>
+    <path d="M248 167q5 6 3 19c-2 13-10 24-7 29m-4-1q-5 7 3 10m34-10q6 7-2 10m-30-2c6-2 9 5 15 5s9-7 15-5m-18 10-1 5m7-5 1 5" stroke-width="1"/>
+    <path d="M232 248c13-2 19-10 28-5 10-5 15 3 28 5-19 1-22 4-28 3-6 1-9-2-28-3Zm2 0c17 17 35 17 52 0m-36 19q10 3 20 0" stroke-width="1.1"/>
+  </g>
+  <g stroke="#e7ad79" stroke-width=".8">
+    <path d="M185 132h150m-156 63h162m-147 53h132" stroke-dasharray="3 5" opacity=".55"/>
+    <path d="M185 132h-39l-30-27H57m284 90h35l27-27h60m-269 80h-66l-25 26H57" opacity=".84"/>
+  </g>
+  <g fill="#f3d3ac" font-size="14" font-family="Microsoft YaHei, sans-serif" letter-spacing="2">
+    <text x="59" y="95">额宽</text>
+    <text x="427" y="158">颧宽</text>
+    <text x="59" y="264">下颌</text>
+  </g>
+  <use href="#point" x="185" y="132"/><use href="#point" x="335" y="132"/>
+  <use href="#point" x="179" y="195"/><use href="#point" x="341" y="195"/>
+  <use href="#point" x="194" y="248"/><use href="#point" x="326" y="248"/>
+  <use href="#point" x="260" y="298"/>
+</svg>

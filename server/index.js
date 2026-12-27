@@ -11,24 +11,27 @@
  *   GET  /api/generate/:id        查询任务状态
  *
  * 安全约定：
- *   - POST /api/analyze 与 /api/generate 在设置 ACCESS_CODE 后必须携带 X-Access-Code；
+ *   - 设置 ACCESS_CODE 后，分析、生成、历史和效果图均需 X-Access-Code；
  *   - 请求体上限 20MB，只接受 JSON；
  *   - 静态文件做了目录穿越校验。
  */
 import http from 'node:http';
-import { createReadStream, existsSync, statSync } from 'node:fs';
+import { createReadStream } from 'node:fs';
+import { stat } from 'node:fs/promises';
+import { pipeline } from 'node:stream/promises';
 import { extname, join, normalize, resolve, sep } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { config, ROOT } from './config.js';
-import { recommend, HAIRSTYLES } from './lib/recommend.js';
+import { validImageDataUrl } from './lib/images.js';
+import { recommend, fallbackRecommend, HAIRSTYLES } from './lib/recommend.js';
 import { createJob, getJob, UPLOAD_DIR } from './lib/generate.js';
 import db, {
   saveAnalysis,
-  saveGeneration,
   queryAnalyses,
   queryGenerations,
   getAnalysis,
   getGeneration,
+  markInterruptedGenerations,
 } from './lib/store.js';
 import { FACE_TYPES } from '../shared/faceShape.js';
 
@@ -80,42 +83,73 @@ function sendJson(res, status, data) {
 }
 
 function readJsonBody(req) {
+  if (req.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json') {
+    req.resume();
+    throw apiError(415, '请使用 application/json', 'UNSUPPORTED_MEDIA_TYPE');
+  }
+  const tooLarge = () => apiError(413, '请求体过大（上限 20 MB）', 'PAYLOAD_TOO_LARGE');
+  if (Number(req.headers['content-length']) > MAX_BODY) {
+    req.resume();
+    throw tooLarge();
+  }
   return new Promise((resolve, reject) => {
     const chunks = [];
     let size = 0;
-    req.on('data', (chunk) => {
+    function receive(chunk) {
       size += chunk.length;
       if (size > MAX_BODY) {
-        reject(apiError(413, '请求体过大（上限 20MB）', 'PAYLOAD_TOO_LARGE'));
-        req.destroy();
+        req.off('data', receive);
+        chunks.length = 0;
+        req.resume();
+        reject(tooLarge());
         return;
       }
       chunks.push(chunk);
-    });
+    }
+    req.on('data', receive);
     req.on('end', () => {
+      if (size > MAX_BODY) return;
       try {
-        resolve(chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {});
+        const body = JSON.parse(Buffer.concat(chunks, size).toString('utf8'));
+        if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Error();
+        resolve(body);
       } catch {
-        reject(apiError(400, '请求体不是合法 JSON', 'INVALID_JSON'));
+        reject(apiError(400, '请求体必须是 JSON 对象', 'INVALID_JSON'));
       }
     });
-    req.on('error', (err) => reject(err));
+    req.on('error', reject);
   });
 }
 
-function serveStatic(res, baseDir, relPath) {
+async function serveStatic(req, res, baseDir, relPath, privateFile = false) {
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    res.writeHead(405, { Allow: 'GET, HEAD' });
+    return res.end();
+  }
   const base = resolve(baseDir);
-  const filePath = resolve(base, normalize(relPath).replace(/^(\.\.[/\\])+/, ''));
-  if ((filePath !== base && !filePath.startsWith(base + sep)) || !existsSync(filePath) || !statSync(filePath).isFile()) {
+  const filePath = resolve(base, normalize(relPath));
+  const info = filePath.startsWith(base + sep) && await stat(filePath).catch(() => null);
+  if (!info || !info.isFile()) {
     res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
-    res.end('404 Not Found');
-    return;
+    return res.end('404 Not Found');
+  }
+  if (privateFile) {
+    res.setHeader('Cache-Control', 'private, no-store');
+  } else {
+    const etag = `W/"${info.size}-${Math.trunc(info.mtimeMs)}"`;
+    res.setHeader('ETag', etag);
+    res.setHeader('Cache-Control', /^(vendor|models)\//.test(relPath) ? 'public, max-age=86400' : 'no-cache');
+    if (req.headers['if-none-match'] === etag) {
+      res.writeHead(304);
+      return res.end();
+    }
   }
   res.writeHead(200, {
     'Content-Type': MIME[extname(filePath).toLowerCase()] || 'application/octet-stream',
-    'Cache-Control': 'no-cache',
+    'Content-Length': info.size,
   });
-  createReadStream(filePath).pipe(res);
+  if (req.method === 'HEAD') return res.end();
+  await pipeline(createReadStream(filePath), res);
 }
 
 // ---------------------------------------------------------------- 历史查询参数
@@ -151,7 +185,7 @@ function timeParam(raw, name) {
   const value = String(raw).trim();
   if (/^\d+$/.test(value)) {
     const n = Number(value);
-    if (!Number.isSafeInteger(n) || n < 0) throw apiError(400, `${name} 不是合法时间戳`, 'INVALID_QUERY');
+    if (!Number.isSafeInteger(n) || n < 0 || n > 8640000000000000) throw apiError(400, `${name} 不是合法时间戳`, 'INVALID_QUERY');
     return n;
   }
   const ms = Date.parse(value);
@@ -278,13 +312,9 @@ const REQUIRED_METRICS = [
   'symmetry',
 ];
 
-function isImageDataUrl(value) {
-  return typeof value === 'string' && /^data:image\/(?:jpeg|jpg|png|webp);base64,/i.test(value);
-}
-
-function assertImageDataUrl(value, name = 'image') {
-  if (!isImageDataUrl(value)) {
-    throw apiError(400, `${name} 必须是 data:image/jpeg|png|webp;base64,... 格式`, 'INVALID_IMAGE');
+function assertImageDataUrl(value) {
+  if (!validImageDataUrl(value)) {
+    throw apiError(400, '请提供不超过 10 MB 的 JPEG、PNG 或 WebP 图片（Base64）', 'INVALID_IMAGE');
   }
 }
 
@@ -308,7 +338,7 @@ function normalizeAnalyzePayload(body) {
     throw apiError(422, '未检测到有效人脸数据：缺少 metrics / shape / score', 'NO_FACE');
   }
 
-  const missing = REQUIRED_METRICS.filter((key) => !Number.isFinite(Number(metrics[key])));
+  const missing = REQUIRED_METRICS.filter((key) => !Number.isFinite(metrics[key]));
   if (missing.length) {
     throw apiError(422, `人脸指标不完整：缺少 ${missing.join('、')}`, 'INVALID_ANALYSIS', { missing });
   }
@@ -326,18 +356,22 @@ function normalizeAnalyzePayload(body) {
     throw apiError(422, `人脸指标超出合理范围：${invalid.join('、')}`, 'INVALID_ANALYSIS', { invalid });
   }
 
-  if (!FACE_TYPES[shape.type]) {
-    throw apiError(422, `未知脸型类别：${shape.type}`, 'INVALID_ANALYSIS');
+  if (typeof shape.type !== 'string' || !Object.hasOwn(FACE_TYPES, shape.type)) {
+    throw apiError(422, '未知脸型类别', 'INVALID_ANALYSIS');
   }
-  const confidence = Number(shape.confidence);
+  const confidence = shape.confidence;
   if (!Number.isFinite(confidence) || confidence < 0 || confidence > 100) {
     throw apiError(422, 'shape.confidence 必须在 0–100 之间', 'INVALID_ANALYSIS');
   }
-  const total = Number(score.total);
+  const total = score.total;
   if (!Number.isFinite(total) || total < 0 || total > 100) {
     throw apiError(422, 'score.total 必须在 0–100 之间', 'INVALID_ANALYSIS');
   }
   if (image !== undefined && image !== null && image !== '') assertImageDataUrl(image);
+  // 仅保存分析字段，避免把额外的大文件或意外传入的照片写进历史。
+  if (JSON.stringify({ metrics, shape, score }).length > 16384) {
+    throw apiError(422, '分析数据过长', 'INVALID_ANALYSIS');
+  }
 
   // 性别偏好：male / female，其余值一律视为未指定
   const genderRaw = typeof body.gender === 'string' ? body.gender.trim().toLowerCase() : '';
@@ -347,8 +381,8 @@ function normalizeAnalyzePayload(body) {
     metrics,
     shape: {
       ...shape,
-      name: shape.name || FACE_TYPES[shape.type].name,
-      desc: shape.desc || FACE_TYPES[shape.type].desc,
+      name: FACE_TYPES[shape.type].name,
+      desc: FACE_TYPES[shape.type].desc,
       confidence: Math.round(confidence * 10) / 10,
       runnerUp:
         shape.runnerUp && typeof shape.runnerUp === 'object'
@@ -364,15 +398,6 @@ function normalizeAnalyzePayload(body) {
 // ---------------------------------------------------------------- API 路由
 async function handleApi(req, res, url) {
   const path = url.pathname;
-
-  // 访问口令校验（仅保护会消耗大模型额度的接口）
-  const protectedRoute = req.method === 'POST' && (path === '/api/analyze' || path === '/api/generate');
-  if (config.accessCode && protectedRoute) {
-    const provided = req.headers['x-access-code'] || '';
-    if (provided !== config.accessCode) {
-      return sendJson(res, 401, { error: '需要访问口令', code: 'ACCESS_CODE_REQUIRED', needCode: true });
-    }
-  }
 
   if (req.method === 'GET' && path === '/api/health') {
     return sendJson(res, 200, {
@@ -406,13 +431,20 @@ async function handleApi(req, res, url) {
   if (req.method === 'POST' && path === '/api/analyze') {
     const body = await readJsonBody(req);
     const payload = normalizeAnalyzePayload(body);
-    const rec = await recommend({
-      metrics: payload.metrics,
-      shape: payload.shape,
-      score: payload.score,
-      imageDataUrl: payload.image,
-      gender: payload.gender,
-    });
+    const localPreview = !config.apiKey || body.localOnly === true;
+    const controller = new AbortController();
+    res.once('close', () => controller.abort());
+    const rec = localPreview
+      ? fallbackRecommend(payload)
+      : await recommend({
+          metrics: payload.metrics,
+          shape: payload.shape,
+          score: payload.score,
+          imageDataUrl: payload.image,
+          gender: payload.gender,
+          signal: controller.signal,
+        });
+    if (res.destroyed) return;
     const analysisId = randomUUID();
     saveAnalysis({
       id: analysisId,
@@ -425,7 +457,7 @@ async function handleApi(req, res, url) {
       recommend: rec,
       recommendSrc: rec.source,
     });
-    return sendJson(res, 200, { analysisId, ...rec });
+    return sendJson(res, 200, { analysisId, localPreview, ...rec });
   }
 
   // POST /api/generate —— 提交效果图任务（异步，前端轮询）
@@ -465,7 +497,6 @@ async function handleApi(req, res, url) {
       hairstylePrompt: (hairstylePrompt || hairstyleName).trim(),
       shapeName: shapeName || '',
     });
-    saveGeneration(job);
     return sendJson(res, 202, {
       taskId: job.id,
       status: job.status,
@@ -484,8 +515,7 @@ async function handleApi(req, res, url) {
       return sendJson(res, 400, { error: '任务 ID 不合法', code: 'INVALID_TASK_ID' });
     }
     const job = getJob(id);
-    if (!job) return sendJson(res, 404, { error: '任务不存在或服务已重启', code: 'TASK_NOT_FOUND' });
-    saveGeneration(job);
+    if (!job) return sendJson(res, 404, { error: '任务不存在', code: 'TASK_NOT_FOUND' });
     const terminal = job.status === 'done' || job.status === 'failed';
     return sendJson(res, 200, {
       taskId: job.id,
@@ -510,24 +540,43 @@ async function handleApi(req, res, url) {
 const server = http.createServer(async (req, res) => {
   let url;
   try {
-    url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
-    if (url.pathname.startsWith('/api/')) {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    url = new URL(req.url, 'http://localhost');
+    const path = url.pathname;
+    const privateRoute = path.startsWith('/uploads/') || /^\/api\/(history|generate|analyze)(\/|$)/.test(path);
+    if (config.accessCode && privateRoute && req.headers['x-access-code'] !== config.accessCode) {
+      req.resume();
+      return sendJson(res, 401, { error: '需要访问口令', code: 'ACCESS_CODE_REQUIRED', needCode: true });
+    }
+    if (path.startsWith('/api/')) {
       await handleApi(req, res, url);
       return;
     }
-    if (url.pathname.startsWith('/uploads/')) {
-      return serveStatic(res, UPLOAD_DIR, url.pathname.slice('/uploads/'.length));
+    if (path.startsWith('/uploads/')) {
+      if (!/^\/uploads\/[\da-f-]{36}\.(jpg|png|webp)$/i.test(path)) throw apiError(404, '图片不存在', 'NOT_FOUND');
+      return await serveStatic(req, res, UPLOAD_DIR, path.slice('/uploads/'.length), true);
     }
-    if (url.pathname.startsWith('/shared/')) {
-      return serveStatic(res, join(ROOT, 'shared'), url.pathname.slice('/shared/'.length));
+    if (path.startsWith('/shared/')) {
+      return await serveStatic(req, res, join(ROOT, 'shared'), path.slice('/shared/'.length));
     }
-    const rel = url.pathname === '/' ? 'index.html' : url.pathname.slice(1);
-    return serveStatic(res, join(ROOT, 'public'), rel);
+    if (path === '/enhance/demo.html') {
+      return await serveStatic(req, res, join(ROOT, 'enhance'), 'demo.html');
+    }
+    // demo.html 也支持直接用文件方式打开，保留其相对路径。
+    if (path === '/public/enhance.js') {
+      return await serveStatic(req, res, join(ROOT, 'public'), 'enhance.js');
+    }
+    const rel = path === '/' ? 'index.html' : path.slice(1);
+    return await serveStatic(req, res, join(ROOT, 'public'), rel);
   } catch (e) {
+    if (res.destroyed) return;
     const status = e.statusCode || 500;
     console.error(`[${new Date().toISOString()}] ${req.method} ${url?.pathname || req.url} -> ${status}: ${e.message}`);
     if (!res.headersSent) {
-      sendJson(res, status, { error: e.message, code: e.apiCode || undefined, detail: e.detail || '' });
+      sendJson(res, status, status >= 500
+        ? { error: '服务暂时不可用，请稍后重试。', code: 'INTERNAL_ERROR' }
+        : { error: e.message, code: e.apiCode, detail: e.detail });
     } else {
       res.destroy();
     }
@@ -540,6 +589,8 @@ server.on('error', (e) => {
 });
 
 server.listen(config.port, () => {
+  // 端口绑定成功后才恢复队列，避免重复启动时误标正在运行的任务。
+  markInterruptedGenerations();
   const address = server.address();
   const port = address && typeof address === 'object' ? address.port : config.port;
   console.log(`FaceFit 已启动： http://localhost:${port}`);
